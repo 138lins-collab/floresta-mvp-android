@@ -400,3 +400,10 @@ Geracao procedural hierarquica: **macro pre-gerado** (fixo, embutido) + **micro 
 - Rios alem da janela agora sao fitas de geometria (ate 24 km) no eixo exato do rio (inversa da deformacao de consulta, ponto fixo de 4 iteracoes), cobrindo o relevo distante; largura real, no minimo ~3,5 m por km de distancia. Fim da pintura por vertice (que entortava o rio de longe). Bruma da agua exponencial, como a do relevo.
 - Mapa (M): o desenho ja inclui so os rios do arquivo (sem as minhocas, que formavam manchas azuis) e as linhas tem a largura real (minimo 1,5 px) em qualquer zoom.
 - Arvores: `wetBelow` tambem exclui terreno abaixo do nivel d'agua local (+1 m).
+
+### Novos troncos de arvore (0.22.6)
+Seis tipos so de TRONCO (malhas procedurais de tubos com galhos; a folhagem e a textura da casca sao as que ja existiam, com tinta por tipo):
+Arvore morta, Sumauma, Acacia, Baoba, Cipreste de brejo (com sapopema e "joelhos") e Carvalho.
+- Distribuicao por bioma (`pickKind`, funcao pura por arvore): carvalho em floresta temperada folhosa/mista (38%), mediterraneo (25%), chuvosa temperada (18%) e campo (15%); acacia na savana (58%), caatinga (40%) e campo (6%); baoba na savana (7%), sazonal (3%) e caatinga (3%); sumauma na floresta tropical chuvosa (7%) e sazonal (3%); cipreste no pantano (55%); arvore morta em qualquer floresta (2%), mais em tundra/deserto frio (+20%), caatinga, pantano e perto de vulcoes.
+- Cada tipo tem 3 variantes x 2 LOD (< 45 m / longe); medidas em `treeDims`; copa = as mesmas cartas (folhosa / conifera), so em outra escala (acacia = guarda-sol achatado; cipreste = cone). Impostores e floresta distante usam as cartas genericas (arvore morta so aparece de perto).
+- `texturas_novas/`: imagens de flores, arbusto outonal e samambaia enviadas para as proximas texturas (ainda nao ligadas).

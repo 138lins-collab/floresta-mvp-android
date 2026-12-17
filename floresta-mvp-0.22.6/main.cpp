@@ -285,15 +285,64 @@ struct Tree {
     float crownBase;   // altura (m acima de y) em que a copa comeca; o topo da arvore = crownBase + crownH
     float rot;         // giro da copa em torno do tronco (graus)
     bool snow;         // conifera nevada (so existe no bioma de neve e na transicao)
-    uint8_t species;   // kBroad / kConifer
+    uint8_t species;   // kBroad / kConifer (qual copa)
     uint8_t variant;   // 0..kCardVariants-1
+    uint8_t kind = 0;  // v0.22.6: tipo de tronco (kKind*): 0 padrao
 };
+
+// v0.22.6: tipos de arvore (so o TRONCO e novo: a folhagem e a textura sao as ja existentes).
+enum : uint8_t { kKindStd = 0, kKindDead = 1, kKindKapok = 2, kKindAcacia = 3, kKindBaobab = 4, kKindCypress = 5, kKindOak = 6, kKinds = 7 };
+const char* const kKindName[kKinds] = {"Padrao", "Arvore morta", "Sumauma", "Acacia", "Baoba", "Cipreste de brejo", "Carvalho"};
+constexpr float kKindTrunkRatio[kKinds] = {0.0f, 0.040f, 0.040f, 0.050f, 0.270f, 0.032f, 0.140f};   // raio do tronco / altura do tronco (a malha usa os mesmos valores)
+
+// Sorteio do tipo pelo bioma dominante (r em [0,1): hash por arvore). Funcao pura: a janela e a floresta distante usam a mesma.
+inline uint8_t pickKind(const macro::Local& L, float r) {
+    float c = 0.0f;
+    auto in = [&](float p) { c += p; return r < c; };
+    switch (L.biome) {
+        case 15: if (in(0.55f)) return kKindCypress; break;                                   // pantano
+        case 8:  if (in(0.07f)) return kKindKapok; break;                                     // tropical chuvosa
+        case 7:  if (in(0.03f)) return kKindKapok; if (in(0.03f)) return kKindBaobab; break;  // tropical sazonal
+        case 10: if (in(0.58f)) return kKindAcacia; if (in(0.07f)) return kKindBaobab; break; // savana
+        case 12: if (in(0.40f)) return kKindAcacia; if (in(0.03f)) return kKindBaobab; break; // caatinga
+        case 11: if (in(0.25f)) return kKindOak; break;                                       // mediterraneo
+        case 5:  if (in(0.38f)) return kKindOak; break;                                       // temperada folhosa/mista
+        case 6:  if (in(0.18f)) return kKindOak; break;                                       // chuvosa temperada
+        case 9:  if (in(0.15f)) return kKindOak; if (in(0.06f)) return kKindAcacia; break;    // campo
+        default: break;
+    }
+    const float dead = 0.02f + 0.16f * L.volc + ((L.biome == 2 || L.biome == 13) ? 0.20f : 0.0f) + (L.biome == 12 ? 0.08f : 0.0f) + (L.biome == 15 ? 0.05f : 0.0f);
+    if (in(dead)) return kKindDead;
+    return kKindStd;
+}
+struct TreeDims { float H, trunkR, trunkH, crownBase, crownH, crownR, cardW; bool conifer; };
+// Medidas por tipo (kind 0 = formulas originais). rh, ra em [0,1); hs = escala do bioma.
+inline TreeDims treeDims(uint8_t kind, bool conifer, float rh, float ra, float hs) {
+    TreeDims d{};
+    d.conifer = conifer;
+    switch (kind) {
+        case kKindOak:     d.H = (12.0f + 9.0f * rh) * hs; d.trunkH = 0.40f * d.H; d.crownBase = d.trunkH * 0.50f; d.crownH = d.H - d.crownBase; d.crownR = d.crownH * (0.62f + 0.08f * ra); d.cardW = d.H * 1.10f; break;
+        case kKindAcacia:  d.H = (6.5f + 4.5f * rh) * hs;  d.trunkH = 0.78f * d.H; d.crownBase = 0.60f * d.H; d.crownH = d.H - d.crownBase; d.crownR = d.H * 0.72f; d.cardW = d.H * 1.50f; break;
+        case kKindBaobab:  d.H = (9.0f + 5.0f * rh) * hs;  d.trunkH = 0.66f * d.H; d.crownBase = 0.52f * d.H; d.crownH = d.H - d.crownBase; d.crownR = d.H * 0.52f; d.cardW = d.H * 0.90f; break;
+        case kKindKapok:   d.H = (26.0f + 14.0f * rh) * hs; d.trunkH = 0.80f * d.H; d.crownBase = 0.68f * d.H; d.crownH = d.H - d.crownBase; d.crownR = d.H * 0.30f; d.cardW = d.H * 0.60f; break;
+        case kKindCypress: d.conifer = true; d.H = (14.0f + 8.0f * rh) * hs; d.trunkH = 0.985f * d.H; d.crownBase = 0.30f * d.H; d.crownH = d.H - d.crownBase; d.crownR = d.crownH * 0.30f; d.cardW = d.H * 0.50f; break;
+        case kKindDead:    d.H = (8.0f + 8.0f * rh) * hs;  d.trunkH = 0.90f * d.H; d.crownBase = d.trunkH; d.crownH = 0.01f; d.crownR = 0.35f * d.trunkH; d.cardW = 0.0f; break;
+        default:
+            d.H = (10.0f + 10.0f * rh) * hs;
+            if (conifer) { d.trunkR = d.H * (0.022f + 0.008f * ra); d.trunkH = d.H * 0.985f; d.crownBase = d.H * 0.16f; d.crownH = d.H - d.crownBase; d.crownR = d.crownH * (0.27f + 0.06f * ra); d.cardW = d.H * 0.52f; }
+            else { d.trunkR = d.H * (0.026f + 0.010f * ra); d.trunkH = d.H * 0.42f; d.crownBase = d.trunkH * 0.55f; d.crownH = d.H - d.crownBase; d.crownR = d.crownH * (0.36f + 0.07f * ra); d.cardW = d.H * 0.85f; }
+            return d;
+    }
+    d.trunkR = kKindTrunkRatio[kind] * d.trunkH;
+    return d;
+}
 
 std::vector<Tree> gTrees;
 GLuint gListCylinder = 0;   // tronco cilindrico (folhosas)
 GLuint gListCylinderLo = 0, gListTaperLo = 0;   // v0.21.6: troncos LOD (>= 45 m): 6 lados, poucos segmentos
 float gLodX = 0.0f, gLodZ = 0.0f;               // posicao da camera no quadro (LOD)
 GLuint gListTaper = 0;      // tronco conico (pinheiros): raio 1 na base -> ~0 na ponta
+GLuint gListKind[kKinds][3][2] = {};   // v0.22.6: troncos com galhos por tipo: [tipo][variante][0 perto / 1 longe]; altura do tronco = 1 (escala uniforme por trunkH)
 GLuint gListCrown[2][kCardLods][kCardVariants] = {};
 
 // Chao: uma display list por textura resolvida (variantes -0GRASS..-3GRASS espalhadas por celula)
@@ -603,7 +652,185 @@ void buildTrunk(GLuint& list, int S, float v0, float aoLen, bool taper, int side
     glEndList();
 }
 
+
+// ---- v0.22.6: troncos por tipo (carvalho, acacia, baoba, sumauma, cipreste de brejo, arvore morta). Malhas procedurais de tubos afilados
+// (tronco + galhos) em espaco de altura 1; drawTrunk escala por trunkH (uniforme). Sem textura nova: a casca e a mesma, com tinta por tipo.
+struct TP { float x, y, z, r; };
+void tubeRun(const std::vector<TP>& p, int N, float mScale, float aoBase) {
+    if (p.size() < 2) return;
+    const float urep = std::max(1.0f, std::floor(2.0f * kPi * p[0].r * mScale / 2.0f + 0.5f));
+    float v = 0.0f;
+    for (size_t k = 0; k + 1 < p.size(); ++k) {
+        const TP& a = p[k]; const TP& b = p[k + 1];
+        float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+        const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1e-5f) continue;
+        dx /= len; dy /= len; dz /= len;
+        // base ortonormal (u, w) perpendicular ao eixo
+        float ux, uy, uz;
+        if (std::fabs(dy) < 0.9f) { ux = -dz; uy = 0.0f; uz = dx; } else { ux = 1.0f; uy = 0.0f; uz = 0.0f; }
+        const float ul = std::sqrt(ux * ux + uy * uy + uz * uz); ux /= ul; uy /= ul; uz /= ul;
+        const float wx = dy * uz - dz * uy, wy = dz * ux - dx * uz, wz = dx * uy - dy * ux;
+        const float v1 = v + len * mScale / 2.0f;
+        const float ao0 = aoBase > 0.0f ? 0.45f + 0.55f * smooth(0.0f, aoBase, a.y) : 0.9f, ao1 = aoBase > 0.0f ? 0.45f + 0.55f * smooth(0.0f, aoBase, b.y) : 0.9f;
+        glBegin(GL_QUAD_STRIP);
+        for (int i = 0; i <= N; ++i) {
+            const float an = 2.0f * kPi * float(i) / float(N), c = std::cos(an), sn = std::sin(an);
+            const float nx = ux * c + wx * sn, ny = uy * c + wy * sn, nz = uz * c + wz * sn;
+            const float u = urep * float(i) / float(N);
+            glNormal3f(nx, ny, nz);
+            aoCoord(ao0); glTexCoord2f(u, v);  glVertex3f(a.x + nx * a.r, a.y + ny * a.r, a.z + nz * a.r);
+            aoCoord(ao1); glTexCoord2f(u, v1); glVertex3f(b.x + nx * b.r, b.y + ny * b.r, b.z + nz * b.r);
+        }
+        glEnd();
+        v = v1;
+    }
+}
+// galho curvo: de (x,y,z) para o azimute az (rad), elevacao el (rad), comprimento len; afila r0 -> r1; "droop" cai na ponta
+std::vector<TP> branchPts(float x, float y, float z, float az, float el, float len, float r0, float r1, int segs, float droop) {
+    std::vector<TP> p;
+    for (int k = 0; k <= segs; ++k) {
+        const float f = float(k) / float(segs);
+        const float e = el - droop * f;   // curva para baixo
+        const float cx = std::cos(az) * std::cos(e), cy = std::sin(e), cz = std::sin(az) * std::cos(e);
+        if (k == 0) { p.push_back({x, y, z, r0}); continue; }
+        const TP& q = p.back();
+        const float st = len / float(segs);
+        p.push_back({q.x + cx * st, q.y + cy * st, q.z + cz * st, lerp(r0, r1, f)});
+    }
+    return p;
+}
+void buildKindTrunks() {
+    const float kM[kKinds] = {0.0f, 8.0f, 30.0f, 6.0f, 7.0f, 14.0f, 6.0f};   // metros por unidade de altura do tronco (tipico): densidade de textura
+    for (int kind = 1; kind < kKinds; ++kind)
+        for (int var = 0; var < 3; ++var)
+            for (int lod = 0; lod < 2; ++lod) {
+                GLuint& L = gListKind[kind][var][lod];
+                if (L) glDeleteLists(L, 1);
+                L = glGenLists(1);
+                std::mt19937 rng(uint32_t(40503 * (kind + 1) + 9176 * (var + 1)));
+                std::uniform_real_distribution<float> U(0.0f, 1.0f);
+                auto J = [&](float a, float b) { return a + (b - a) * U(rng); };
+                const bool hi = lod == 0;
+                const int N = hi ? 8 : 5, Nb = hi ? 6 : 4;   // lados do tronco / dos galhos
+                const float mS = kM[kind], R = kKindTrunkRatio[kind];
+                const float lean = J(-0.05f, 0.05f), leanz = J(-0.05f, 0.05f), az0 = J(0.0f, 6.283f);
+                glNewList(L, GL_COMPILE);
+                std::vector<TP> t;
+                auto limb = [&](float y, float az, float el, float len, float r0, float r1, int segs, float droop) {
+                    float cx = lean * y * y * 6.0f, cz = leanz * y * y * 6.0f;
+                    if (!hi) segs = 1;
+                    tubeRun(branchPts(cx, y, cz, az, el, len, r0, r1, segs, droop), Nb, mS, 0.0f);
+                };
+                if (kind == kKindOak) {
+                    const int rings = hi ? 7 : 3;
+                    for (int i = 0; i <= rings; ++i) {
+                        const float y = 0.78f * float(i) / float(rings), f = std::pow(1.0f - y / 0.78f, 3.0f);
+                        t.push_back({lean * y * y * 6.0f, y, leanz * y * y * 6.0f, R * (1.0f - 0.18f * y) * (1.0f + 0.9f * f)});   // raizes abertas
+                    }
+                    tubeRun(t, N, mS, 0.28f);
+                    const int nl = 5;
+                    for (int k = 0; k < nl; ++k) limb(0.72f + 0.12f * J(0.0f, 1.0f), az0 + k * (6.283f / nl) + J(-0.3f, 0.3f), J(0.65f, 1.0f), J(0.34f, 0.50f), R * 0.36f, R * 0.10f, 3, J(0.05f, 0.25f));
+                    t.clear();   // tronco central continua
+                    t.push_back({lean * 6.0f * 0.61f, 0.78f, leanz * 6.0f * 0.61f, R * 0.66f});
+                    t.push_back({lean * 6.0f * 0.9f, 0.98f, leanz * 6.0f * 0.9f, R * 0.40f});
+                    t.push_back({lean * 6.0f * 1.2f, 1.15f, leanz * 6.0f * 1.2f, R * 0.18f});
+                    tubeRun(t, Nb, mS, 0.0f);
+                } else if (kind == kKindAcacia) {
+                    const int rings = hi ? 6 : 3;
+                    for (int i = 0; i <= rings; ++i) {
+                        const float y = 0.72f * float(i) / float(rings);
+                        t.push_back({0.10f * std::sin(y * 4.0f + az0) * y, y, 0.08f * std::sin(y * 3.0f + az0 * 2.0f) * y, R * (1.0f - 0.35f * y)});
+                    }
+                    tubeRun(t, N, mS, 0.25f);
+                    const float tx = t.back().x, tz = t.back().z;
+                    const int nl = hi ? 4 : 3;
+                    for (int k = 0; k < nl; ++k) {
+                        const float az = az0 + k * (6.283f / nl) + J(-0.4f, 0.4f);
+                        tubeRun(branchPts(tx, 0.70f, tz, az, J(0.45f, 0.75f), J(0.45f, 0.65f), R * 0.55f, R * 0.18f, hi ? 3 : 1, J(0.0f, 0.2f)), Nb, mS, 0.0f);
+                    }
+                } else if (kind == kKindBaobab) {
+                    const int rings = hi ? 8 : 4;
+                    for (int i = 0; i <= rings; ++i) {
+                        const float y = 0.95f * float(i) / float(rings);
+                        const float prof = 1.0f + 0.22f * std::sin(kPi * std::min(1.0f, y / 0.6f)) - 0.30f * smooth(0.55f, 0.95f, y) + 0.55f * std::pow(std::fmax(0.0f, 1.0f - y / 0.10f), 2.0f);   // barriga, afina no alto, raizes
+                        t.push_back({0.0f, y, 0.0f, R * prof});
+                    }
+                    tubeRun(t, hi ? 10 : 6, mS, 0.20f);
+                    const int nl = hi ? 6 : 4;
+                    for (int k = 0; k < nl; ++k) {
+                        const float az = az0 + k * (6.283f / nl) + J(-0.3f, 0.3f);
+                        tubeRun(branchPts(std::cos(az) * R * 0.5f, 0.90f, std::sin(az) * R * 0.5f, az, J(0.5f, 0.9f), J(0.38f, 0.60f), R * 0.34f, R * 0.17f, hi ? 2 : 1, J(0.0f, 0.3f)), Nb, mS, 0.0f);
+                    }
+                } else if (kind == kKindKapok) {
+                    const int rings = hi ? 8 : 4;
+                    for (int i = 0; i <= rings; ++i) {
+                        const float y = float(i) / float(rings);
+                        const float f = std::pow(std::fmax(0.0f, 1.0f - y / 0.20f), 2.0f);
+                        t.push_back({0.0f, y, 0.0f, R * (1.0f - 0.22f * y) * (1.0f + 1.6f * f)});
+                    }
+                    tubeRun(t, N, mS, 0.10f);
+                    // sapopemas: 4 abas triangulares verticais na base
+                    glBegin(GL_TRIANGLES);
+                    for (int k = 0; k < 4; ++k) {
+                        const float a = az0 + k * 1.5708f + J(-0.2f, 0.2f), c = std::cos(a), sn = std::sin(a);
+                        const float nx = -sn, nz = c, w = 0.012f * (kM[kind] > 0 ? 1.0f : 1.0f);
+                        const float r0 = R * 1.1f, r1 = R * 3.6f;
+                        glNormal3f(nx, 0.2f, nz);
+                        for (int side = -1; side <= 1; side += 2) {
+                            aoCoord(0.55f);
+                            glTexCoord2f(0.0f, 0.0f); glVertex3f(c * r0 + nx * w * side, 0.30f * 0.0f + 0.12f, sn * r0 + nz * w * side);
+                            glTexCoord2f(1.0f, 0.0f); glVertex3f(c * r1 + nx * w * side, -0.01f, sn * r1 + nz * w * side);
+                            glTexCoord2f(0.0f, 1.0f); glVertex3f(c * r0 + nx * w * side, 0.0f, sn * r0 + nz * w * side);
+                        }
+                    }
+                    glEnd();
+                    const int nl = hi ? 5 : 3;
+                    for (int k = 0; k < nl; ++k) limb(0.92f + 0.05f * U(rng), az0 + k * (6.283f / nl) + J(-0.3f, 0.3f), J(0.35f, 0.65f), J(0.25f, 0.40f), R * 0.40f, R * 0.14f, 2, J(0.0f, 0.2f));
+                } else if (kind == kKindCypress) {
+                    const int rings = hi ? 7 : 3;
+                    for (int i = 0; i <= rings; ++i) {
+                        const float y = float(i) / float(rings);
+                        const float f = std::pow(std::fmax(0.0f, 1.0f - y / 0.12f), 2.0f);
+                        t.push_back({0.0f, y, 0.0f, R * (1.0f - 0.65f * y) * (1.0f + 1.8f * f)});
+                    }
+                    tubeRun(t, N, mS, 0.08f);
+                    // "joelhos" do cipreste: cones curtos ao redor da base
+                    const int nk = hi ? 9 : 5;
+                    glBegin(GL_TRIANGLES);
+                    for (int k = 0; k < nk; ++k) {
+                        const float a = az0 + k * (6.283f / nk) + J(-0.3f, 0.3f), d = R * J(2.4f, 5.0f), h = J(0.015f, 0.050f), w = R * J(0.30f, 0.55f);
+                        const float c = std::cos(a), sn = std::sin(a), nx = -sn, nz = c;
+                        glNormal3f(c * 0.5f, 0.8f, sn * 0.5f);
+                        aoCoord(0.7f);
+                        glTexCoord2f(0.0f, 0.0f); glVertex3f(c * d + nx * w, 0.0f, sn * d + nz * w);
+                        glTexCoord2f(1.0f, 0.0f); glVertex3f(c * d - nx * w, 0.0f, sn * d - nz * w);
+                        glTexCoord2f(0.5f, 1.0f); glVertex3f(c * d, h, sn * d);
+                    }
+                    glEnd();
+                } else if (kind == kKindDead) {
+                    const int rings = hi ? 6 : 3;
+                    for (int i = 0; i <= rings; ++i) {
+                        const float y = float(i) / float(rings);
+                        t.push_back({0.07f * std::sin(y * 5.0f + az0) * y, y, 0.06f * std::sin(y * 4.0f + az0 * 1.7f) * y, R * (1.0f - 0.72f * y) * (1.0f + 0.5f * std::pow(std::fmax(0.0f, 1.0f - y / 0.10f), 2.0f))});
+                    }
+                    tubeRun(t, N, mS, 0.25f);
+                    const int nl = hi ? 6 : 4;
+                    for (int k = 0; k < nl; ++k) {
+                        const float y = 0.40f + 0.50f * float(k) / float(nl) + J(-0.04f, 0.04f);
+                        const float az = az0 + k * 2.4f + J(-0.3f, 0.3f), el = J(0.45f, 0.95f), len = J(0.22f, 0.38f);
+                        const float bx = 0.07f * std::sin(y * 5.0f + az0) * y, bz = 0.06f * std::sin(y * 4.0f + az0 * 1.7f) * y;
+                        const std::vector<TP> b = branchPts(bx, y, bz, az, el, len, R * 0.42f * (1.0f - 0.7f * y) * 2.0f, R * 0.06f, hi ? 2 : 1, J(0.0f, 0.25f));
+                        tubeRun(b, Nb - 1, mS, 0.0f);
+                        if (hi) { const TP& m = b[b.size() / 2]; tubeRun(branchPts(m.x, m.y, m.z, az + J(0.5f, 1.0f), el + 0.25f, len * 0.5f, m.r * 0.7f, R * 0.04f, 1, 0.1f), 4, mS, 0.0f); }
+                    }
+                }
+                glEndList();
+            }
+}
+
 void buildCylinder() {
+    buildKindTrunks();   // v0.22.6
     buildTrunk(gListCylinder, 9, 3.0f, 0.28f, false);    // folhosa: 4-8 m de tronco
     buildTrunk(gListCylinderLo, 3, 3.0f, 0.28f, false, 6);
     buildTrunk(gListTaperLo, 4, 8.0f, 0.10f, true, 6);
@@ -1797,23 +2024,14 @@ void generateForest(unsigned seed, int count) {
                 t.variant = uint8_t(uint32_t(rv * 1000.0f) % uint32_t(kCardVariants));
                 t.rot = 360.0f * rr;
                 t.y = gh - 0.3f;
-                // Arvores proporcionais: altura total H de 10 a 20 m (x escala do bioma). Pinheiro: tronco chega ao topo (conico), copa desde ~16% de H.
-                // Folhosa: tronco de ~42% de H, copa larga e redonda comecando em ~23% de H.
-                const float H = (10.0f + 10.0f * rh) * L.hscale;
+                // v0.22.6: tipo de tronco pelo bioma (carvalho, acacia, baoba, sumauma, cipreste de brejo, arvore morta); 0 = arvore padrao
                 const float ra = macro::hash2(hcx, hcz, 0x51u + uint32_t(k)) / 4294967296.0f;
-                if (t.species == kConifer) {
-                    t.trunkR = H * (0.022f + 0.008f * ra);
-                    t.trunkH = H * 0.985f;
-                    t.crownBase = H * 0.16f;
-                    t.crownH = H - t.crownBase;
-                    t.crownR = t.crownH * (0.27f + 0.06f * ra);
-                } else {
-                    t.trunkR = H * (0.026f + 0.010f * ra);
-                    t.trunkH = H * 0.42f;
-                    t.crownBase = t.trunkH * 0.55f;
-                    t.crownH = H - t.crownBase;
-                    t.crownR = t.crownH * (0.36f + 0.07f * ra);
-                }
+                const float rk = macro::hash2(hcx, hcz, 0x77u + uint32_t(k)) / 4294967296.0f;
+                t.kind = pickKind(L, rk);
+                if (t.kind == kKindCypress) t.species = kConifer; else if (t.kind != kKindStd && t.kind != kKindDead) t.species = kBroad;
+                if (t.kind != kKindStd) t.snow = false;
+                const TreeDims D = treeDims(t.kind, t.species == kConifer, rh, ra, L.hscale);
+                t.trunkR = D.trunkR; t.trunkH = D.trunkH; t.crownBase = D.crownBase; t.crownH = D.crownH; t.crownR = D.crownR;
                 gTrees.push_back(t);
             }
         }
@@ -2088,7 +2306,8 @@ void bakeStatic() {
     const size_t nT = size_t(kLM) * kLM;
     std::vector<float> aoA(nT, 1.0f), bnA(nT, 0.0f);
     for (const Tree& t : gTrees) {
-        const float lim = t.crownR * 3.0f;
+        const float crR = t.kind == kKindDead ? t.trunkR * 4.0f : t.crownR;
+        const float lim = crR * 3.0f;
         const int x0 = std::max(0, int(std::floor((t.x - lim + kWorldHalf) / kTexel - 0.5f))), x1 = std::min(kLM - 1, int(std::ceil((t.x + lim + kWorldHalf) / kTexel - 0.5f)));
         const int z0 = std::max(0, int(std::floor((t.z - lim + kWorldHalf) / kTexel - 0.5f))), z1 = std::min(kLM - 1, int(std::ceil((t.z + lim + kWorldHalf) / kTexel - 0.5f)));
         for (int z = z0; z <= z1; ++z) {
@@ -2099,8 +2318,8 @@ void bakeStatic() {
                 if (dx > lim || dx < -lim) continue;
                 const float d = std::sqrt(dx * dx + dz * dz);
                 const size_t q = size_t(z) * kLM + size_t(x);
-                aoA[q] *= (1.0f - 0.55f * smooth(t.crownR * 1.5f, t.crownR * 0.35f, d)) * (1.0f - 0.30f * smooth(t.trunkR * 5.0f, t.trunkR, d));
-                bnA[q] += 0.35f * smooth(t.crownR * 3.0f, t.crownR * 0.5f, d);
+                aoA[q] *= (1.0f - 0.55f * smooth(crR * 1.5f, crR * 0.35f, d)) * (1.0f - 0.30f * smooth(t.trunkR * 5.0f, t.trunkR, d));
+                bnA[q] += 0.35f * smooth(crR * 3.0f, crR * 0.5f, d);
             }
         }
     }
@@ -2367,7 +2586,7 @@ bool stepShadowJob(size_t maxTrees) {
         const float baseY = t.crownBase;
         for (int k = 0; k < 2; ++k) {
             if (!gJob.need[k] || treeInTerrainShadow(k, t)) continue;
-            for (int sIdx = 0; sIdx < discs; ++sIdx) {  // copa = pilha de discos projetados
+            for (int sIdx = 0; sIdx < (t.kind == kKindDead ? 0 : discs); ++sIdx) {  // copa = pilha de discos projetados
                 float f = float(sIdx) / float(discs - 1);
                 float y = baseY + f * t.crownH * 0.95f;
                 float r = t.species == kConifer ? t.crownR * (1.0f - f * 0.95f)
@@ -3591,6 +3810,19 @@ void drawGround(bool shader) {
 }
 
 void drawTrunk(const Tree& t) {
+    if (t.kind) {   // v0.22.6: tronco com galhos (malha propria por tipo); tinta sobre a casca comum
+        static const float kTint[kKinds][3] = {{1, 1, 1}, {0.80f, 0.76f, 0.72f}, {0.92f, 0.90f, 0.86f}, {1.0f, 0.90f, 0.72f}, {1.0f, 0.94f, 0.86f}, {0.92f, 0.70f, 0.56f}, {1.0f, 0.96f, 0.90f}};
+        const float ddx2 = t.x - gLodX, ddz2 = t.z - gLodZ;
+        glColor3fv(kTint[t.kind]);
+        glPushMatrix();
+        glTranslatef(t.x, t.y, t.z);
+        glRotatef(t.rot, 0.0f, 1.0f, 0.0f);
+        glScalef(t.trunkH, t.trunkH, t.trunkH);
+        glCallList(gListKind[t.kind][t.variant % 3][ddx2 * ddx2 + ddz2 * ddz2 > 45.0f * 45.0f ? 1 : 0]);
+        glPopMatrix();
+        barkColor();
+        return;
+    }
     glPushMatrix();
     glTranslatef(t.x, t.y, t.z);
     glScalef(t.trunkR, t.trunkH, t.trunkR);
@@ -4413,7 +4645,7 @@ void drawCrowns(bool shader, const Camera& cam) {
         for (int i : gVisible) {
             const Tree& t = gTrees[i];
             const int m = t.species == kBroad ? 0 : (t.snow ? 2 : 1);
-            if (m != pass) continue;
+            if (m != pass || t.kind == kKindDead) continue;
             const float dx = t.x - cam.pos[0], dz = t.z - cam.pos[2];
             drawCrown(t, dx * dx + dz * dz);
         }
@@ -5641,6 +5873,10 @@ void impostorTree(const Tree& t, std::vector<float>& v, int tcode) {   // x y z 
     const float wk = 0.88f + 0.26f * h3, hk = 0.92f + 0.16f * h2;
     for (int k = 0; k < 3; ++k) {
         const float a = ang + float(k) * 1.0471976f, dx = std::cos(a), dz = std::sin(a);
+        if (t.kind == kKindDead) {   // so o tronco (faixa do atlas)
+            if (k < 2) { const float tw = std::fmax(t.trunkR * 1.25f, 0.12f), ty1 = t.y + t.trunkH; const float r[4][5] = {{-tw, t.y, 0, 0.877f, 0.0f}, {tw, t.y, 0, 0.998f, 0.0f}, {tw, ty1, 0, 0.998f, 1.0f}, {-tw, ty1, 0, 0.877f, 1.0f}}; for (const auto& p : r) { v.push_back(t.x + dx * p[0]); v.push_back(p[1]); v.push_back(t.z + dz * p[0]); v.push_back(p[3]); v.push_back(p[4]); v.push_back(PK(sh)); } }
+            continue;
+        }
         const float hw = t.crownR * (t.species == kConifer ? 0.95f : 1.0f) * wk, y0 = t.y + t.crownBase, y1 = y0 + t.crownH * hk;
         const float q[4][5] = {{-hw, y0, 0, u0, 0.0f}, {hw, y0, 0, u1, 0.0f}, {hw, y1, 0, u1, 1.0f}, {-hw, y1, 0, u0, 1.0f}};
         const float shk = sh * (k == 1 ? 0.94f : (k == 2 ? 1.04f : 1.0f));   // planos com brilhos ligeiramente diferentes: volume
@@ -6131,9 +6367,13 @@ void ffRun(FFJob& J) {
                         if (rw < 0.30f * smooth(0.10f, 0.90f, sn)) continue;
                         const float pc = std::fmin(1.0f, lerp(L.conif, 1.0f, 0.75f * smooth(0.05f, 0.55f, sn)) + 0.45f * smooth(120.0f, 260.0f, alt2));
                         const bool con = rs < pc;
-                        const int st = con ? (rt < smooth(0.30f, 0.80f, sn) ? 2 : 1) : 0;
-                        const float H = (10.0f + 10.0f * rh) * L.hscale;
-                        const float Wd = H * (con ? 0.52f : 0.85f);
+                        const int32_t khx = int32_t(((ex % 423625LL) + 423625LL) % 423625LL), khz = int32_t(ez);
+                        const uint8_t kind = pickKind(L, macro::hash2(khx, khz, 0x77u + uint32_t(k)) / 4294967296.0f);
+                        if (kind == kKindDead) continue;   // tronco fino: some de longe
+                        const TreeDims D = treeDims(kind, kind == kKindCypress ? true : (kind != kKindStd ? false : con), rh, macro::hash2(khx, khz, 0x51u + uint32_t(k)) / 4294967296.0f, L.hscale);
+                        const int st = (kind == kKindCypress || (kind == kKindStd && con)) ? ((kind == kKindStd && rt < smooth(0.30f, 0.80f, sn)) ? 2 : 1) : 0;
+                        const float H = D.H;
+                        const float Wd = D.cardW;
                         const float u0 = rv < 0.5f ? 0.0f : 0.5f, u1 = u0 + 0.5f;
                         const float shade = impPack(0.85f + 0.25f * rt, tintCode(L));
                         for (int pl = 0; pl < 2; ++pl) {
