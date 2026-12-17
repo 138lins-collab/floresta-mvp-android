@@ -168,6 +168,7 @@
 #include "weapon.h"
 #include "body_models.h"
 #include "world_tex.h"
+#include "shrub_art.h"   // v0.22.6: flores roxas, arbusto outonal, samambaia (tools/gen_shrub_art.py)
 #include "grass_art.h"
 #include "stars_tex.h"
 #include "character_view.h"
@@ -354,6 +355,7 @@ tex::TexLib      gTex;
 tex::GLTextures  gTexGL;
 bool gTexOn = true;
 int  gTexRoadStone = -1, gTexRoadDirt = -1, gTexRoadSnow = -1, gTexRoadSnowStone = -1, gTexRoadSand = -1;   // v0.22.5
+int  gTexSp[5] = {-1, -1, -1, -1, -1};   // v0.22.6: texturas por especie de arbusto: 0 comum, 1 nevado, 2 flores roxas, 3 outonal, 4 samambaia
 int  gTexGround = -1, gTexSnow = -1, gTexBark = -1, gTexShrub = -1, gTexBush = -1, gTexGrass = -1, gTexGrassDry = -1;
 int  gTexBroad = -1, gTexConifer = -1, gTexConiferSnow = -1;   // copas (cutout); carregadas mesmo com --no-textures (dao a forma)
 // ARMAS: desativadas temporariamente (maos provisorias no lugar). Para religar o revolver: kWeapons = true.
@@ -960,6 +962,9 @@ void makeTextures() {
     addEmbedded("BARK", kBarkSize, kBarkPx, kBarkPal);
     addEmbedded("{SHRUB", kShrubW, kShrubH, kShrubPx, kShrubPal);   // sprite 2D do arbusto nevado (cutout)
     addEmbedded("{BUSH", kBushW, kBushH, kBushPx, kBushPal);        // arbusto comum (cutout, faixa larga) em planos cruzados
+    addEmbedded("{FLOWER", kFlowerW, kFlowerH, kFlowerPx, kFlowerPal);   // v0.22.6
+    addEmbedded("{AUTUMN", kAutumnW, kAutumnH, kAutumnPx, kAutumnPal);
+    addEmbedded("{FERN", kFernW, kFernH, kFernPx, kFernPal);
     {   // touceira de grama (v0.18.3: grama02.png em world_tex.h): verde e seca (bioma de neve = mesma imagem com a paleta amarelada/palida)
         addEmbedded("{GRASSTUFT", kGrassTuftW, kGrassTuftH, kGrassTuftPx, kGrassTuftPal);
         uint8_t dp[768];
@@ -1040,6 +1045,7 @@ void initTextures(bool on) {
     gTexSnow = gTex.find("-0SNOW");
     gTexShrub = gTex.find("{SHRUB");   // o nome completo leva a chave "{" (recorte)
     gTexBush = gTex.find("{BUSH");
+    gTexSp[0] = gTexBush; gTexSp[1] = gTexShrub; gTexSp[2] = gTex.find("{FLOWER"); gTexSp[3] = gTex.find("{AUTUMN"); gTexSp[4] = gTex.find("{FERN");
     gTexGrass = gTex.find("{GRASSTUFT"); gTexGrassDry = gTex.find("{GRASSDRY");
     gTexBroad = gTex.find("{BROADLEAF"); gTexConifer = gTex.find("{CONIFER"); gTexConiferSnow = gTex.find("{CONIFERSNOW");   // (um WAD pode ter trocado)
     std::printf("Texturas: %d (%zu bytes de RAM)\n", gTex.size(), gTex.memoryBytes());
@@ -4662,13 +4668,13 @@ void drawCrowns(bool shader, const Camera& cam) {
 // Arbusto: sem colisao. Grama: touceiras pequenas e muitas, so perto (somem encolhendo na borda, sem "pipoco").
 // Iluminacao: normal "arredondada" (levemente para fora, mais para cima), igual dos dois lados; sombra de arvores/AO pelo
 // lightmap do chao (uGround = 1), entao arbusto e grama escurecem sob as copas como o terreno.
-struct Shrub { float x, y, z, w; bool snow; uint8_t variant; };   // base no chao, largura (m), tipo, variante da lista
+struct Shrub { float x, y, z, w; bool snow; uint8_t variant; uint8_t sp = 0; };   // sp: especie (0 comum, 1 nevado, 2 flores, 3 outonal, 4 samambaia)   // base no chao, largura (m), tipo, variante da lista
 std::vector<Shrub> gShrubs;
 constexpr int kShrubCount = 2400;
 constexpr int kShrubVariants = 6;
 constexpr int kGrassVariants = 8;
 constexpr int kCardNear = 2;   // 2 listas por forma: 0 = de perto (3 planos), 1 = longe (2 planos)
-GLuint gListShrub[2][kCardNear][kShrubVariants] = {};   // [0] comum ({BUSH), [1] nevado ({SHRUB)
+GLuint gListShrub[5][kCardNear][kShrubVariants] = {};   // por especie (ver Shrub::sp)
 GLuint gListGrass[kCardNear][kGrassVariants] = {};
 
 // `planes` quadrados verticais de largura 1 e altura `height`, girados de rot0 + k*pi/planes em torno do eixo Y.
@@ -4693,14 +4699,15 @@ void emitCrossedCards(int planes, float rot0, float height, float shade, float c
 }
 
 void buildFoliageCards() {   // depois de initShaders (usa glMultiTexCoord para o AO)
-    for (int ty = 0; ty < 2; ++ty)
+    const float kSpAsp[5] = {kBushAspect, kShrubAspect, kFlowerAspect, kAutumnAspect, kFernAspect};
+    for (int ty = 0; ty < 5; ++ty)
         for (int lod = 0; lod < kCardNear; ++lod)
             for (int v = 0; v < kShrubVariants; ++v) {
                 GLuint& L = gListShrub[ty][lod][v];
                 if (L) glDeleteLists(L, 1);
                 L = glGenLists(1);
                 glNewList(L, GL_COMPILE);
-                emitCrossedCards(lod == 0 ? 3 : 2, 0.52f * float(v) + 0.2f * float(ty), 1.0f / (ty == 0 ? kBushAspect : kShrubAspect), 1.0f, 1.0f, 0.55f);
+                emitCrossedCards(lod == 0 ? 3 : 2, 0.52f * float(v) + 0.2f * float(ty), 1.0f / kSpAsp[ty], 1.0f, 1.0f, 0.55f);
                 glEndList();
             }
     for (int lod = 0; lod < kCardNear; ++lod)
@@ -4741,8 +4748,34 @@ void generateShrubs(unsigned seed) {
                 forTreesNear(x, z, 3.0f, [&](const Tree& t) { if (std::hypot(x - t.x, z - t.z) < t.trunkR + 0.7f) blocked = true; });
                 if (blocked) continue;
                 const bool snowy = r3 < smooth(0.25f, 0.75f, sn);
-                const float w = snowy ? 1.1f + 1.0f * rw : 2.2f + 1.8f * rw;
-                gShrubs.push_back({x, heightAt(x, z) - 0.05f, z, w, snowy, uint8_t(uint32_t(rv * 1000.0f) % uint32_t(kShrubVariants))});
+                // v0.22.6: especie pelo bioma (flores roxas / arbusto outonal / samambaia substituem parte dos arbustos comuns)
+                uint8_t sp = snowy ? 1 : 0;
+                float w = snowy ? 1.1f + 1.0f * rw : 2.2f + 1.8f * rw;
+                if (!snowy) {
+                    const macro::Local Lb = macro::sample(gOx + double(x), gOz + double(z));
+                    float pf = 0.0f, pa = 0.0f, pn = 0.0f;   // prob. de flores, outonal, samambaia
+                    switch (Lb.biome) {
+                        case 3:  pa = 0.10f; pn = 0.20f; break;
+                        case 4:  pf = 0.05f; pa = 0.10f; pn = 0.30f; break;
+                        case 5:  pf = 0.10f; pa = 0.25f; pn = 0.20f; break;
+                        case 6:  pf = 0.05f; pa = 0.15f; pn = 0.55f; break;
+                        case 7:  pf = 0.15f; pn = 0.50f; break;
+                        case 8:  pf = 0.10f; pn = 0.70f; break;
+                        case 9:  pf = 0.55f; pa = 0.10f; break;
+                        case 10: pf = 0.40f; break;
+                        case 11: pf = 0.50f; pa = 0.15f; break;
+                        case 12: pf = 0.15f; break;
+                        case 15: pf = 0.05f; pn = 0.60f; break;
+                        default: break;
+                    }
+                    const float rp = macro::hash2(int32_t(((cx % 423625LL) + 423625LL) % 423625LL), int32_t(cz), 0x5C7u + uint32_t(k)) / 4294967296.0f;
+                    if (rp < pf) { sp = 2; w = 1.5f + 0.9f * rw; }
+                    else if (rp < pf + pa) { sp = 3; w = 1.7f + 1.2f * rw; }
+                    else if (rp < pf + pa + pn) { sp = 4; w = 1.3f + 1.1f * rw; }
+                }
+                Shrub sh{x, heightAt(x, z) - 0.05f, z, w, snowy, uint8_t(uint32_t(rv * 1000.0f) % uint32_t(kShrubVariants))};
+                sh.sp = sp;
+                gShrubs.push_back(sh);
             }
         }
 }
@@ -4805,13 +4838,13 @@ bool generateGrass(unsigned seed, int& cur, bool all) {   // v0.22.4: reentrante
 void drawShrubs(const Env& env, const Camera& cam, bool shader) {
     if (gShrubs.empty() || !gTexOn) return;
     const float maxD2 = env.viewDist * env.viewDist;
-    for (int pass = 0; pass < 2; ++pass) {
-        const int tx = pass == 0 ? gTexBush : gTexShrub;
+    for (int pass = 0; pass < 5; ++pass) {
+        const int tx = gTexSp[pass];
         if (tx < 0) continue;
         useTex(gTex.resolve(tx, 0), shader);
         if (shader) { gx.Uniform1f(gU.ground, 1.0f); gx.Uniform2f(gU.mat, 0.90f, 0.0f); gx.Uniform1f(gU.soft, 1.0f); }
         for (const Shrub& s : gShrubs) {
-            if (s.snow != (pass == 1)) continue;
+            if (s.sp != pass) continue;
             const float dx = cam.pos[0] - s.x, dz = cam.pos[2] - s.z, d2 = dx * dx + dz * dz;
             if (d2 > maxD2 || d2 < 0.04f) continue;
             if (!frustumSphere(s.x, s.y + 0.5f * s.w, s.z, 0.9f * s.w)) continue;   // fora do campo de visao
@@ -7931,7 +7964,7 @@ void ensureMapTex() {
 // Fronteiras dos reinos: arestas entre celulas macro de reinos diferentes (ambos > 0), encadeadas em polilinhas e suavizadas (Chaikin x3)
 // rios do mapa (so os caminhos originais, sem as minhocas), em 5 classes de largura, desenhados como linhas com a largura REAL (min. 1,5 px)
 std::vector<float> gMapRiv[5];
-constexpr float kMapRivHw[5] = {8.0f, 25.0f, 60.0f, 120.0f, 200.0f};
+constexpr float kMapRivHw[5] = {8.0f, 30.0f, 80.0f, 170.0f, 320.0f};
 void buildMapRivers() {
     if (!gMapRiv[0].empty() || !gMapRiv[1].empty() || !gMapRiv[2].empty() || !gMapRiv[3].empty() || !gMapRiv[4].empty() || !macro::gW.ok) return;
     const macro::WaterData& W = macro::gW;
@@ -7940,7 +7973,7 @@ void buildMapRivers() {
         for (uint32_t k = a; k < e;) {
             const uint32_t k2 = std::min(e, k + 3);
             const float hw = 0.5f * (W.vhw[k] + W.vhw[k2]);
-            const int c = hw < 16.0f ? 0 : hw < 42.0f ? 1 : hw < 90.0f ? 2 : hw < 150.0f ? 3 : 4;
+            const int c = hw < 18.0f ? 0 : hw < 52.0f ? 1 : hw < 120.0f ? 2 : hw < 240.0f ? 3 : 4;
             const double x0 = W.vx[k], x1 = x0 + macro::wrapD(double(W.vx[k2]) - x0);
             gMapRiv[c].push_back(float(x0)); gMapRiv[c].push_back(W.vz[k]); gMapRiv[c].push_back(float(x1)); gMapRiv[c].push_back(W.vz[k2]);
             k = k2;

@@ -6,6 +6,7 @@
 // Incluido ao fim de macro.h (usa height/microHeight/wrapD/smoothstepf).
 #pragma once
 #include "water_data.h"
+#include "soil_data.h"   // v0.22.6: profundidade de solo 0..1 (tools/gen_soil.py)
 #include <algorithm>
 #include <thread>
 
@@ -26,9 +27,20 @@ struct WaterData {
     float lakeLevel[256]; float lakeDepth[256]; int lakePx[256];
     std::vector<uint32_t> pstart;              // inicio de cada caminho (rios do mapa e minhocas)
     int worms = 0;
+    std::vector<uint8_t> soil;                 // profundidade de solo (grade kSoilW x kSoilH)
     bool ok = false;
 } gW;
 inline void buildWater();
+
+// profundidade de solo (0..1), bilinear sobre a grade do mapa-mundi; x periodico
+inline float soilAt(double gx, double gz) {
+    if (gW.soil.empty()) return 0.5f;
+    const double fx = wrapX(gx) / kWorldW * kSoilW - 0.5, fz = gz / kWorldH * kSoilH - 0.5;
+    const int i0 = int(std::floor(fx)), j0 = int(std::floor(fz));
+    const float tx = float(fx - i0), tz = float(fz - j0);
+    auto g = [&](int i, int j) { j = j < 0 ? 0 : (j >= kSoilH ? kSoilH - 1 : j); i = ((i % kSoilW) + kSoilW) % kSoilW; return float(gW.soil[size_t(j) * kSoilW + size_t(i)]) * (1.0f / 255.0f); };
+    return (g(i0, j0) * (1 - tx) + g(i0 + 1, j0) * tx) * (1 - tz) + (g(i0, j0 + 1) * (1 - tx) + g(i0 + 1, j0 + 1) * tx) * tz;
+}
 
 struct Water {
     float fade = 1.0f;                         // 0 dentro de cidades (o bloco urbano e plano e seco)
@@ -36,11 +48,12 @@ struct Water {
     float rd = 1e9f, rhw = 0.0f, rW = 0.0f;    // rio: distancia ao eixo, meia-largura, nivel d'agua (m global)
     float lc = 0.0f, lL = 0.0f, lD = 0.0f;     // lago: cobertura 0..1, nivel, profundidade maxima
     float ford = 0.0f;                         // 0..1: trecho de vau (leito alto, atravessavel)
+    float soil = 0.5f;                         // profundidade de solo local 0..1 (vale mais largo/fundo onde o solo e profundo)
 };
 
 // largura da margem (m) alem do leito: berma de lama; alcance maximo do vale a partir do eixo
 inline float bankW(float hw) { return 2.5f + 0.5f * hw; }
-inline float riverReach(float hw) { return hw + bankW(hw) + 300.0f; }
+inline float riverReach(float hw) { return hw + bankW(hw) + 520.0f; }
 inline float warpN(double gx, double gz, uint32_t seed) { return fbmP(gx, gz, kPRidge, 2, seed) - 0.5f; }
 // deslocamento da posicao de consulta (m): soma de dois meandros
 inline void riverWarp(double gx, double gz, double& wx, double& wz) {
@@ -116,6 +129,7 @@ inline Water water(double gx, double gz) {
                 w.anyR = true; w.rd = d; w.ford = smoothstepf(0.60f, 0.72f, fbmP(gx, gz, 1800, 2, 9620u));
                 w.rhw = gW.vhw[bs] + (gW.vhw[bs + 1] - gW.vhw[bs]) * bt;
                 w.rW = gW.vlev[bs] + (gW.vlev[bs + 1] - gW.vlev[bs]) * bt;
+                w.soil = soilAt(gx, gz);
             }
         }
     }
@@ -132,7 +146,7 @@ inline Water water(double gx, double gz) {
             if (c > 0.0f && id) {
                 c += 0.5f * warpN(gx, gz, 9611u);   // margem irregular (~200 m)
                 c = c < 0.0f ? 0.0f : (c > 1.0f ? 1.0f : c);
-                if (c > 0.0f) { w.anyL = true; w.lc = c; w.lL = gW.lakeLevel[id]; w.lD = gW.lakeDepth[id]; }
+                if (c > 0.0f) { w.anyL = true; w.lc = c; w.lL = gW.lakeLevel[id]; w.lD = gW.lakeDepth[id]; w.soil = soilAt(gx, gz); }
             }
         }
     }
@@ -181,26 +195,31 @@ inline float applyWater(float h, const Water& w, float fadeR = 1.0f, float fadeL
         // secao transversal: leito parabolico (fundo no eixo, margem exatamente em rd = hw), berma firme (+0.9 m) e vale largo (encosta erodida).
         // Fora da berma o relevo nunca fica abaixo do nivel do rio (sem poças soltas): piso com 4% de subida.
         const float hw = w.rhw, d = w.rd, W = w.rW;
-        const float bw = bankW(hw), dep = (0.5f + 0.55f * std::sqrt(hw)) * (1.0f - 0.8f * w.ford);
+        const float bw = bankW(hw), dep = (0.5f + 0.55f * std::sqrt(hw)) * (1.0f - 0.8f * w.ford) * (0.8f + 0.5f * w.soil);   // solo fundo: leito mais fundo
         const float diff = h - W;
-        const float Rb = std::fmin(300.0f, 55.0f + 2.5f * std::fmax(0.0f, std::fmin(80.0f, diff - 6.0f)) + 2.5f * hw);   // encosta forte: mistura mais larga (sem parede)
-        const float outer = hw + bw + Rb;
-        if (d < outer) {
-            float plane;
-            if (d <= hw) { const float u = d / hw; plane = W - dep * (1.0f - u * u); }
-            else if (d <= hw + bw) plane = W + 0.9f * smoothstepf(hw, hw + bw, d);
-            else plane = W + 0.9f;
-            const float s = (1.0f - smoothstepf(hw + bw, outer, d)) * fadeR * w.fade;
-            h += (plane - h) * s;
-            if (d > hw + bw) {
-                const float fl = W + 0.9f + 0.04f * (d - hw - bw), k2 = (1.0f - smoothstepf(hw + bw, hw + bw + Rb * 0.6f, d)) * fadeR * w.fade;
-                if (h < fl) h += (fl - h) * k2;
+        const float Rb = std::fmin(500.0f, (55.0f + 3.5f * std::fmax(0.0f, std::fmin(120.0f, diff - 6.0f)) + 2.5f * hw) * (0.75f + 0.7f * w.soil));   // mistura natural (so vale a primeira parte)
+        const float kk = fadeR * w.fade;
+        if (d <= hw + bw) {
+            const float plane = d <= hw ? W - dep * (1.0f - (d / hw) * (d / hw)) : W + 0.9f * smoothstepf(hw, hw + bw, d);
+            h += (plane - h) * kk;
+        } else {
+            // v0.22.6: encosta com declive maximo (~0,25..0,42 conforme o solo: solo fundo = vale mais manso). O terreno so e rebaixado ate
+            // o "teto" W+0,9+g(s), entao nunca ha parede/canyon; o vale alarga o quanto precisar. Rampa final suave no limite do indice.
+            const float s = d - hw - bw, sl = 0.42f - 0.17f * w.soil;
+            const float bound = W + 0.9f + 0.04f * s + (sl - 0.04f) * s * s / (s + 40.0f);
+            const float edge = 1.0f - smoothstepf(hw + bw + 300.0f, hw + bw + 470.0f, d);
+            if (h > bound) {
+                const float t = h - bound, soft = t < 6.0f ? 0.5f * t * t / 6.0f : t - 3.0f;   // quina suave (6 m)
+                h = h - soft * edge * kk;
             }
+            // piso: o relevo nao fica abaixo do nivel do rio perto da margem (sem pocas soltas)
+            const float fl = W + 0.9f + 0.04f * s, k2 = (1.0f - smoothstepf(0.0f, Rb * 0.6f, s)) * kk;
+            if (h < fl) h += (fl - h) * k2;
         }
     }
     if (w.anyL && fadeL > 0.0f) {
         const float c = w.lc, L = w.lL;
-        const float shore = c < 0.5f ? L + (0.5f - c) * 8.0f : L - w.lD * smoothstepf(0.5f, 0.95f, c);
+        const float shore = c < 0.5f ? L + (0.5f - c) * 8.0f : L - w.lD * (0.7f + 0.7f * w.soil) * smoothstepf(0.5f, 0.95f, c);
         const float t = smoothstepf(0.0f, 0.42f, c) * fadeL * w.fade;
         h += ((c < 0.5f ? std::fmin(h, shore) : shore) - h) * t;   // fora do espelho d'agua so se escava (nao ergue diques sobre o mar/baixios)
     }
@@ -214,7 +233,7 @@ inline float terrain(double gx, double gz, const Local& L, float hillK, float bi
 }
 
 // nivel d'agua ao longo de um caminho: fundo do vale (minimo local + media movel), depois so descendo rumo a foz
-inline void pathLevels(const float* tv, uint32_t n, float* out) {
+inline void pathLevels(const float* tv, uint32_t n, float* out, const float* hwv = nullptr) {
     std::vector<float> m(n), s(n);
     for (uint32_t k = 0; k < n; ++k) { float mn = 1e9f; for (int d = -2; d <= 2; ++d) { const int q = int(k) + d; if (q >= 0 && q < int(n)) mn = std::fmin(mn, tv[q]); } m[k] = mn; }
     for (uint32_t k = 0; k < n; ++k) { float sum = 0.0f; int c = 0; for (int d = -3; d <= 3; ++d) { const int q = int(k) + d; if (q >= 0 && q < int(n)) { sum += m[uint32_t(q)]; ++c; } } s[k] = sum / float(c); }
@@ -222,7 +241,22 @@ inline void pathLevels(const float* tv, uint32_t n, float* out) {
     if (rev) std::reverse(s.begin(), s.end());
     for (uint32_t k = 1; k < n; ++k) s[k] = std::fmin(s[k], s[k - 1]);
     if (rev) std::reverse(s.begin(), s.end());
-    for (uint32_t k = 0; k < n; ++k) out[k] = std::fmax(s[k], 0.3f);
+    // v0.22.6: sem canyons absurdos. O nivel nunca fica mais que dmax(hw) abaixo da crista local (maximo +-1 vertice, ~2,6 km):
+    // onde o caminho original do mapa cruza um espigao o rio sobe suavemente sobre ele (vale largo, passagem) em vez de entrar na montanha.
+    std::vector<float> lo(n), q(n);
+    for (uint32_t k = 0; k < n; ++k) {
+        float mx = -1e9f;
+        for (int d = -1; d <= 1; ++d) { const int j = int(k) + d; if (j >= 0 && j < int(n)) mx = std::fmax(mx, tv[j]); }
+        const float hw = hwv ? hwv[k] : 8.0f;
+        lo[k] = mx - (36.0f + 0.5f * hw);
+    }
+    for (uint32_t k = 0; k < n; ++k) q[k] = std::fmax(s[k], lo[k]);
+    {   // uma suavizacao +-1 do nivel (o piso lo-8 garante que a suavizacao nao reabra o canyon)
+        std::vector<float> r(q);
+        for (uint32_t k = 0; k < n; ++k) { float sum = 0.0f; int c = 0; for (int d = -1; d <= 1; ++d) { const int j = int(k) + d; if (j >= 0 && j < int(n)) { sum += q[j]; ++c; } } r[k] = std::fmax(sum / float(c), lo[k] - 8.0f); }
+        q = r;
+    }
+    for (uint32_t k = 0; k < n; ++k) out[k] = std::fmax(std::fmin(q[k], tv[k] + 2.0f), 0.3f);
 }
 
 // indice espacial (CSR por baldes) dos segmentos atuais
@@ -296,6 +330,17 @@ inline void buildWater() {
         if (bits >= 8) { bits -= 8; blob.push_back(uint8_t((acc >> bits) & 0xFF)); }
     }
     if (blob.size() < 6) return;
+    {   // grade de solo
+        gW.soil.clear(); gW.soil.reserve(size_t(kSoilW) * kSoilH);
+        int a2 = 0, b2 = 0;
+        for (const char* p = kSoilB64; *p; ++p) {
+            const int v = unb64(*p);
+            if (v < 0) continue;
+            a2 = (a2 << 6) | v; b2 += 6;
+            if (b2 >= 8) { b2 -= 8; gW.soil.push_back(uint8_t((a2 >> b2) & 0xFF)); }
+        }
+        if (gW.soil.size() != size_t(kSoilW) * kSoilH) gW.soil.assign(size_t(kSoilW) * kSoilH, 128);
+    }
     size_t o = 0;
     auto u16 = [&]() { const uint32_t v = blob[o] | (uint32_t(blob[o + 1]) << 8); o += 2; return v; };
     auto u32 = [&]() { const uint32_t v = blob[o] | (uint32_t(blob[o + 1]) << 8) | (uint32_t(blob[o + 2]) << 16) | (uint32_t(blob[o + 3]) << 24); o += 4; return v; };
@@ -313,8 +358,8 @@ inline void buildWater() {
     for (uint32_t i = 0; i < V; ++i) tv[i] = terr(ox[i], oz[i]);
     std::vector<uint32_t> pstart(P + 1, 0);
     for (uint32_t i = 0; i < P; ++i) pstart[i + 1] = pstart[i] + plen[i];
-    for (uint32_t i = 0; i < V; ++i) { const float t = std::fmax(0.0f, std::fmin(1.0f, (of[i] - 0.51f) / 0.49f)); ohw[i] = 8.0f + 220.0f * std::pow(t, 1.8f); }   // largura pela vazao (escala log do mapa)
-    for (uint32_t p = 0; p < P; ++p) pathLevels(&tv[pstart[p]], plen[p], &olev[pstart[p]]);
+    for (uint32_t i = 0; i < V; ++i) { const float t = std::fmax(0.0f, std::fmin(1.0f, (of[i] - 0.51f) / 0.49f)); ohw[i] = 8.0f + 400.0f * std::pow(t, 2.2f); }   // largura pela vazao (escala log do mapa)
+    for (uint32_t p = 0; p < P; ++p) pathLevels(&tv[pstart[p]], plen[p], &olev[pstart[p]], &ohw[pstart[p]]);
     {   // nos compartilhados: nivel = minimo, largura = maxima (sem degrau na confluencia)
         std::vector<std::pair<uint64_t, uint32_t>> ends;
         for (uint32_t p = 0; p < P; ++p) for (uint32_t e : {pstart[p], pstart[p + 1] - 1}) ends.push_back({(uint64_t(uint32_t(ox[e] * 4.0f)) << 32) | uint32_t(oz[e] * 4.0f), e});
