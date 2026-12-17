@@ -1,0 +1,40 @@
+name: EXE Windows
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-SDL2
+      - name: Compilar
+        working-directory: floresta-mvp-0.22.6
+        run: |
+          g++ -std=c++17 -O2 -s main.cpp -o floresta-mvp.exe $(sdl2-config --cflags --libs) -lopengl32 -pthread -static-libgcc -static-libstdc++
+      - name: Empacotar (exe + DLLs)
+        working-directory: floresta-mvp-0.22.6
+        run: |
+          mkdir -p ../dist
+          cp floresta-mvp.exe LICENSE LICENSE-Inter.txt ../dist/
+          ldd floresta-mvp.exe | grep -i '/mingw64/' | awk '{print $3}' | xargs -I{} cp {} ../dist/
+          ls -la ../dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: floresta-mvp-windows
+          path: dist/*
+      - name: Release (tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
