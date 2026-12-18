@@ -432,3 +432,15 @@ Arvore morta, Sumauma, Acacia, Baoba, Cipreste de brejo (com sapopema e "joelhos
 - **Fase das ondas sem saltos**: a fase por onda e um estado persistente; quando o vento gira, a fase e compensada no ponto do jogador.
 - **Arrebentacao por distancia**: a textura de profundidade ganhou um canal de distancia a costa (transformada de distancia 3-4); as cristas tem espacamento fixo (~26 m) e a altura vem da profundidade. Espuma da praia com largura que oscila; bordas de espuma suavizadas.
 - Diagnostico visual (relatorio): pendente testar movimento continuo (fase/vento variavel) e medir desempenho na Celeron.
+
+## 0.23.0 — correções do Relatório 02 (ambiente)
+- **Exposição ao oceano (0..1)**: mapa 96×96 (4 m/célula) com profundidade, distância à costa e exposição (16 raios; rio/lago classificados por `macro::water` não contam como mar aberto). Calculado em fatias (6 linhas + 12 linhas de raios por quadro), sem alocação por quadro.
+- A arrebentação (faixas de espuma ~26 m) só aparece em costa exposta; dentro de rios/estuários as ondas caem a 20 % e as faixas paralelas somem. Espaçamento/intensidade com jitter de fase e modulação lenta.
+- Rios/lagos: profundidade local por vértice → transparência, fundo visível no raso, escurece no fundo; cor/turbidez por bioma (pântano, tropical, seco, frio, temperado) suavizada no tempo; lagos mais calmos; brilho do sol mais suave em rio/lago; 3ª camada de micro-ondulação contra repetição.
+- Foz: correnteza perde força ao entrar no mar (rt → 0), ondas crescem gradualmente.
+- Low: sem shader, cor de profundidade simplificada pela mesma tinta de bioma.
+### Não feito / limitações
+- Pop-in de árvores (fila de instalação, cross-fade 3D↔impostor): NÃO alterado.
+- Low: polígonos claros ao lado do rio (terreno/areia sob névoa) NÃO corrigidos.
+- Faixa cinzenta distante na foz (High) investigada só visualmente, não resolvida.
+- Testes apenas com renderização por software (sem FPS em Celeron); .exe Windows não verificado.
