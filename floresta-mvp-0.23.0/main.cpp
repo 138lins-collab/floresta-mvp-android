@@ -1558,9 +1558,9 @@ void buildWaterMesh() {
                 q.h = std::fmax(std::fmin(hwa + (hwb - hwa) * float(std::fmax(0.0, std::fmin(1.0, t))), 1e4f), 0.0035f * dk) + 1.0f;
                 const float lev = W.vlev[a] + (W.vlev[a + 1] - W.vlev[a]) * float(std::fmax(0.0, std::fmin(1.0, t)));
                 const float m = std::fmax(std::fabs(q.x), std::fabs(q.z));
-                const float tf = smooth(700.0f, 1000.0f, m);
+                const float tf = smooth(2500.0f, 6000.0f, m);   // v0.23.0: igual ao fator de escavacao do vale em farProc
                 q.y = lev + gYoff + 0.15f;
-                if (tf > 0.0f) q.y = lerp(q.y, farProc(q.x, q.z) + 0.4f + 0.1f * (m / 16.0f), tf);
+                if (tf > 0.0f) q.y = lerp(q.y, farProc(q.x, q.z) + 0.4f + 0.02f * (m / 16.0f), tf);
                 pc.push_back(q);
             }
             if (bad) continue;
@@ -1581,7 +1581,7 @@ void buildWaterMesh() {
                 const int o[6] = {0, 2, 1, 1, 2, 3};
                 for (int t = 0; t < 6; ++t) {
                     const int q = o[t]; gWaterRiv.push_back(ax2[q]); gWaterRiv.push_back(ay[q]); gWaterRiv.push_back(az2[q]);
-                    const P3& Pq = q < 2 ? A : B; gWaterRivA.push_back(Pq.tx); gWaterRivA.push_back(Pq.tz); gWaterRivA.push_back(Pq.sp); gWaterRivA.push_back(std::fmin(4.0f, 1.0f + 0.35f * std::sqrt(std::fmax(Pq.h, 1.0f))));
+                    const P3& Pq = q < 2 ? A : B; gWaterRivA.push_back(Pq.tx); gWaterRivA.push_back(Pq.tz); gWaterRivA.push_back(Pq.sp); gWaterRivA.push_back(std::fmin(4.0f, (0.5f + 0.55f * std::sqrt(std::fmax(Pq.h, 1.0f))) * 0.85f)   /* mesma secao do leito (applyWater): cor igual a da malha da janela */);
                 }
             }
         }
@@ -2083,9 +2083,15 @@ float farProc(float x, float z) {   // v0.22.3: o relevo distante e o mesmo do j
     const float hh = hm + macro::microHeight(gx, gz, hm, macro::rugAt(gx, gz), 1.0f, m, gWinCave >= 0 ? smooth(40.0f, 900.0f, std::hypot(x, z)) : 1.0f);   // v0.22.5: cada banda do relevo some quando a malha deixa de amostra-la (as largas ficam)
     float hf = macro::gI.ok ? macro::applyInfra(hh, macro::infra(gx, gz)) : hh;
     if (macro::gW.ok) {   // v0.22.6: o vale do rio so existe perto (a malha distante nao o resolve; la o rio e pintado em farColor); lagos: bacia sempre e, longe, o proprio espelho d'agua plano
-        const macro::Water Wt = macro::water(gx, gz);
+        macro::Water Wt = macro::water(gx, gz);
         if (Wt.anyR || Wt.anyL) {
-            hf = macro::applyWater(hf, Wt, 1.0f - smooth(450.0f, 1000.0f, m), 1.0f);
+            // v0.23.0 (Rel.03): o vale distante e escavado ate ~2,5-6 km e com largura >= ao lado da celula do anel (a malha nao resolve o canal:
+            // sem isso um triangulo grande atravessa o rio e o esconde). Mesmo fator usado na fita d'agua (tf) para terreno e agua mudarem juntos.
+            if (Wt.anyR && m > kWorldHalf) {
+                float R = kWorldHalf; while (R < 25600.0f && m >= R * 2.0f) R *= 2.0f;
+                Wt.rd = std::fmax(0.0f, Wt.rd - 1.45f * (R / float(kRingCells)));
+            }
+            hf = macro::applyWater(hf, Wt, 1.0f - smooth(2500.0f, 6000.0f, m), 1.0f);
             if (Wt.anyL && Wt.fade >= 0.5f && Wt.lc > 0.5f && Wt.lL > 0.5f) hf += (Wt.lL - hf) * smooth(700.0f, 1100.0f, m);
         }
     }
@@ -7916,19 +7922,22 @@ void seaWaves(vec2 xz, float kf, vec3 dd, out vec3 disp, out vec3 nrm, out float
     wave(uW0, uPh.x, xz, kf, qs, disp, nrm, crest);
     wave(uW1, uPh.y, xz, kf, qs, disp, nrm, crest);
     if (uHigh > 0.5) { wave(uW2, uPh.z, xz, kf, qs, disp, nrm, crest); wave(uW3, uPh.w, xz, kf, qs, disp, nrm, crest); }
-    foam = smoothstep(0.62, 0.92, crest) * smoothstep(0.7, 1.3, uAmpK) * 0.7 * (0.3 + 0.7 * dd.z);
-    if (uHigh > 0.5 && uVtf > 0.5 && dd.x < 11.0 && dd.z > 0.05) {   // arrebentacao SO em costa exposta ao oceano: cristas ~26 m (espacamento irregular), paralelas a costa
-        float band = smoothstep(0.25, 2.5, dd.x) * (1.0 - smoothstep(4.5, 10.0, dd.x)) * kf * dd.z * (0.75 + 0.25 * sin(dot(xz, vec2(0.021, -0.017)) + 1.7));
+    foam = smoothstep(0.74, 0.98, crest) * smoothstep(0.7, 1.3, uAmpK) * 0.7 * (0.3 + 0.7 * dd.z);
+    if (uHigh > 0.5 && uVtf > 0.5 && dd.x < 9.0 && dd.z > 0.05) {   // arrebentacao SO em costa exposta ao oceano: cristas ~26 m (espacamento irregular), paralelas a costa
+        float band = smoothstep(0.15, 1.6, dd.x) * (1.0 - smoothstep(2.8, 8.0, dd.x)) * (1.0 + 0.5 * smoothstep(7.0, 3.0, dd.x)) * kf * dd.z * (0.75 + 0.25 * sin(dot(xz, vec2(0.021, -0.017)) + 1.7));
         if (band > 0.0) {
             vec2 g = vec2(dAt2(xz + vec2(6.0, 0.0)).y - dAt2(xz - vec2(6.0, 0.0)).y, dAt2(xz + vec2(0.0, 6.0)).y - dAt2(xz - vec2(0.0, 6.0)).y);
             float gl = length(g); vec2 sd = gl > 1e-4 ? -g / gl : vec2(0.0);
             float kS = 0.2417, A0 = max(0.55 * uAmpK, 0.2), A = A0 * band, Qe = 0.85 / (kS * A0);
             float sw = dd.y + 3.2 * sin(dot(xz, vec2(0.037, 0.051))) + 1.9 * sin(dot(xz, vec2(-0.083, 0.061)) + 2.0);   // jitter de fase: espacamento nao uniforme
-            float th = -kS * sw + uW3.w, s = sin(th), c = cos(th);
+            float th = -kS * (sw + 2.5 * sin(dot(xz, vec2(0.0113, 0.0071)) + uPh.y * 0.11)) + uW3.w * (1.0 + 0.07 * sin(dot(xz, vec2(0.0049, -0.0083)))), s = sin(th), c = cos(th);
             disp.xz += sd * (Qe * A * c); disp.y += A * s;
             nrm.xz -= sd * (kS * A * c); nrm.y -= Qe * kS * A * s;
-            foam = max(foam, band * smoothstep(0.80, 0.97, s) * 0.6);
+            foam = max(foam, band * smoothstep(0.82, 0.98, s) * smoothstep(0.3, 2.0, dd.x) * 0.3);   // quebra so em raso, espuma some perto da margem (a faixa fina cuida disso)
         }
+        // avanco/recuo da lamina d'agua sobre a praia (so costa exposta): sobe o plano na beira e a linha d'agua anda sobre a areia
+        float swv = dd.z * kf * (0.05 + 0.09 * uAmpK) * (0.5 + 0.5 * sin(-0.30 * dd.y + uW3.w * 0.85 + 1.5 * sin(dot(xz, vec2(0.029, 0.017))))) * (1.0 - smoothstep(0.4, 2.2, dd.x));
+        disp.y += swv;
     }
 }
 )GLSL";
@@ -8008,19 +8017,27 @@ void main() {
     float sk = mix(1.0, 0.55, rt);   // brilho mais suave em rio/lago (menos "espelho")
     col += uLcol * sk * (pow(nh, 110.0) * 0.75 + pow(nh, 12.0) * 0.07);
     // espuma: crista (mar), lavagem da praia (irregular, avanca e recua), corredeiras (rio rapido); margens de rio/lago: franja fina
-    float wash = 0.5 + 0.5 * sin(uTime * 0.9 + dot(vXZ, vec2(0.043, 0.029)));
-    float shore = (1.0 - smoothstep(0.0, 0.9 + 1.5 * wash * (0.6 + 0.4 * uAmpK), sdist)) * (1.0 - rt) * (0.55 + 0.45 * sin(uTime * 1.3 + a.a * 6.0 + dot(vXZ, vec2(-0.057, 0.071))));
+    float Ef = mix(dt.b, 1.0, oo);
+    float ph = uTime * 0.85 + dot(vXZ, vec2(0.043, 0.029)) + 1.3 * sin(dot(vXZ, vec2(-0.021, 0.017)));
+    float wash = 0.5 + 0.5 * sin(ph);                                         // 0 = recuo, 1 = avanco
+    float front = (0.5 + (0.5 + 2.4 * uAmpK) * wash) * mix(0.35, 1.0, Ef);    // posicao da frente da lamina d'agua (m da margem)
+    float fr = smoothstep(front - 1.3, front - 0.15, sdist) * (1.0 - smoothstep(front - 0.15, front + 0.55, sdist));
+    float film = exp(-max(front - sdist, 0.0) * 0.55) * (1.0 - smoothstep(front - 0.1, front + 0.3, sdist)) * (0.35 + 0.65 * (1.0 - wash));   // pelicula que se desfaz no recuo
+    float shore = (fr * 0.75 + film * 0.25) * (1.0 - rt) * (0.25 + 0.75 * Ef) * (0.6 + 0.4 * sin(uTime * 1.3 + a.a * 6.0 + dot(vXZ, vec2(-0.057, 0.071))));
+    float wetK = (1.0 - rt) * (1.0 - smoothstep(0.0, front + 1.6, sdist)) * (0.4 + 0.6 * (1.0 - wash));   // areia molhada logo depois do recuo
     float edgeF = (1.0 - smoothstep(0.0, 0.5, vDepth)) * rt * 0.5;   // franja de espuma/lama na margem do rio e do lago
     float rapid = smoothstep(3.2, 5.0, spd) * rt * 0.55;
     float fn = texture2D(uNrm, vXZ * 0.045 - fd * (spd * 0.045 * uTime) + uWdir * (uTime * 0.01) * (1.0 - rt)).a * 0.6 + b.a * 0.5;
     float foam = clamp(vFoam * 1.25 + shore + rapid + edgeF, 0.0, 1.0);
     float thr = 1.0 - foam * 0.45;
     float mask = smoothstep(thr - 0.07, thr + 0.07, fn) * smoothstep(0.05, 0.25, foam);
-    col = mix(col, vec3(0.92, 0.96, 1.0) * (0.35 + 0.65 * uAmb), mask * 0.85);
+    col = mix(col, vec3(0.30, 0.25, 0.17) * (0.35 + 0.65 * uAmb), wetK * 0.6);
+    col = mix(col, vec3(0.92, 0.96, 1.0) * (0.35 + 0.65 * uAmb), mask * 0.8);
     // transparencia: o fundo aparece onde e raso, conforme a turbidez
     float Dv = 0.6 + 3.0 * (1.0 - uTurb);
     float alphaR = mix(0.25, 0.95, smoothstep(0.0, Dv, dR));
     float alpha = mix(mix(0.38, 0.95, smoothstep(0.1, 3.5, d)), alphaR, rt);
+    alpha = mix(alpha, 0.2, wetK * 0.6);
     alpha = max(alpha, max(fres * 0.9, mask));
     float f = 0.8 * (1.0 - exp(-dist * 0.00018));
     col = mix(col, uSky, f);
@@ -8146,7 +8163,7 @@ void seaDepthStep(const Camera& cam) {
             }
         if (S.row < N) return;
         static int dist[N * N];
-        for (int q = 0; q < N * N; ++q) dist[q] = S.stage[q * 3] < 10 ? 0 : 9999;   // <~0,6 m = areia / margem
+        for (int q = 0; q < N * N; ++q) dist[q] = S.stage[q * 3] < 1 ? 0 : 9999;   // so terra de fato (prof. < ~0,03 m): o banco raso submerso NAO vira margem
         for (int j = 0; j < N; ++j) for (int i = 0; i < N; ++i) {
             int& d = dist[j * N + i];
             if (i > 0) d = std::min(d, dist[j * N + i - 1] + 3);
@@ -8170,7 +8187,7 @@ void seaDepthStep(const Camera& cam) {
     for (int rr = 0; rr < 12 && S.erow < N; ++rr, ++S.erow)
         for (int i = 0; i < N; ++i) {
             uint8_t e = 0;
-            if (S.stage[(S.erow * N + i) * 3] >= 10) {
+            if (S.stage[(S.erow * N + i) * 3] >= 1) {
                 int open = 0;
                 for (int k = 0; k < 16; ++k) {
                     float x = float(i) + 0.5f, y = float(S.erow) + 0.5f; bool blocked = false; int last = S.erow * N + i;
@@ -8179,7 +8196,7 @@ void seaDepthStep(const Camera& cam) {
                         const int ix = int(std::floor(x)), iy = int(std::floor(y));
                         if (ix < 0 || ix >= N || iy < 0 || iy >= N) break;   // chegou a borda do mapa: aberto
                         last = iy * N + ix;
-                        if (S.stage[last * 3] < 10) { blocked = true; break; }
+                        if (S.stage[last * 3] < 1) { blocked = true; break; }
                     }
                     if (!blocked && !S.stageR[last]) ++open;
                 }

@@ -444,3 +444,12 @@ Arvore morta, Sumauma, Acacia, Baoba, Cipreste de brejo (com sapopema e "joelhos
 - Low: polígonos claros ao lado do rio (terreno/areia sob névoa) NÃO corrigidos.
 - Faixa cinzenta distante na foz (High) investigada só visualmente, não resolvida.
 - Testes apenas com renderização por software (sem FPS em Celeron); .exe Windows não verificado.
+
+## 0.23.0 — correções do Relatório 03
+- **Rio some atrás do terreno distante (Thalara):** o vale distante agora é escavado até ~2,5–6 km (antes 450–1000 m) e com largura ≥ ~1,45 célula do anel (a malha não resolve o canal; um triângulo grande o cobria). O mesmo fator (`tf`) controla terreno e fita d'água, então os dois mudam juntos; elevação da fita longe reduzida (menos "flutuando"). Cor/profundidade das fitas distantes igualadas à seção da janela.
+- **Ondas de praia:** linha de costa só onde há terra de fato (o banco raso submerso deixou de contar como margem → fim da espuma espalhada); quebra progressiva em raso (empolamento, quebra, dissipação); frente de espuma estreita que avança e recua com película que se desfaz; areia molhada após o recuo; avanço/recuo real da linha d'água (plano sobe na beira); comprimento/velocidade/altura variando no espaço; menos espuma de crista (pontos brancos).
+### Não feito / não verificado (Rel. 03)
+- LOD adaptativo por complexidade, geomorphing, costura entre anéis, janela jogável "quadrada" e transição de textura/cor: NÃO implementados.
+- Rios muito distantes (representação simplificada/máscara subpixel) e lagos distantes: NÃO alterados.
+- Classes de praia aberta/enseada/baía só pela exposição existente; Média continua com profundidade/exposição padrão nos vértices.
+- Sem medição de FPS/p95/RAM (só renderização por software); sem teste de movimento contínuo; .exe não verificado.
