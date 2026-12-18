@@ -417,3 +417,10 @@ Arvore morta, Sumauma, Acacia, Baoba, Cipreste de brejo (com sapopema e "joelhos
 ## Vento no mapa e chuva (0.22.6)
 - `wind_data.h` (22 KB, grade 128x64, gerado por `tools/gen_wind.py` a partir do mapa de ventos com linhas de corrente: direcao = da cauda para a cabeca do rastro, modulo ~ comprimento, media 5 m/s, max 14). `macro::windAt(gx,gz)` devolve o vento (m/s) em qualquer ponto do mundo (periodico em X).
 - A chuva/neve usa o vento da posicao global do jogador (suavizado ~4 s; tempestade +70%): inclinacao e deriva das gotas seguem o mapa.
+
+## 0.23.0 - Etapa 1: oceano com ondas (Media/Alta)
+- **Malha**: quadrados aninhados centrados na camera, VBO estatico (~30 mil vertices na Alta: 1/2/4/8 m ate +-32/80/200/480 m; Media: o dobro do espacamento). Alem de 480 m e na Baixa: o mar plano de antes (tambem fica por baixo como "fundo"). Desvio da especificacao: 1 m (nao 0,5 m) no anel interno, por custo na iGPU.
+- **Ondas**: 4 ondas de Gerstner no vertex shader (Media: 2), comprimentos 46/27/15/8,5 m, direcao e amplitude vindas do mapa de ventos (`macro::windAt`, suavizado) e da tempestade; fase por onda calculada na CPU em double a partir das coordenadas globais (continua ao trocar a janela). `seaHeightAt()` repete a soma na CPU (base para boias; ainda nao usada).
+- **Costa**: campo de profundidade 96x96 (4 m, +-192 m) montado em fatias a partir de `terrainH`; na Alta (com leitura de textura no vertex shader) uma onda de arrebentacao com fase = profundidade (cristas paralelas a costa), que anda para a praia, empina, empurra para frente e se dissipa na areia; espuma na linha da agua e nas cristas.
+- **Luz**: Fresnel, reflexo do ceu (mistura horizonte/zenite), Blinn-Phong do sol ou lua dominante, 2 camadas de micro-ondulacao (normal map procedural 64x64) deslizando com o vento, cor por profundidade (turquesa tropical a azul frio), bruma como a dos rios.
+- **Ainda nao feito**: correntes oceanicas, particulas de spray, correnteza/espuma dos rios, flutuacao no jogo, anel de transicao de 1 km, medicoes de desempenho.

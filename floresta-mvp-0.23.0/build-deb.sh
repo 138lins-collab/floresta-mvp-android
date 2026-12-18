@@ -4,7 +4,7 @@
 # Requer: sudo apt install g++ libsdl2-dev libgl1-mesa-dev dpkg-dev
 set -e
 cd "$(dirname "$0")"
-ARCH=$(dpkg --print-architecture); V=0.22.6; P=build/floresta-mvp_${V}_${ARCH}
+ARCH=$(dpkg --print-architecture); V=0.23.0; P=build/floresta-mvp_${V}_${ARCH}
 rm -rf build; mkdir -p $P/DEBIAN $P/usr/games $P/usr/share/applications $P/usr/share/doc/floresta-mvp $P/usr/share/games/floresta-mvp
 # testes dos nucleos sem GL (texturas, personagem e jogador): abortam o build se algo quebrar
 mkdir -p build
@@ -16,7 +16,7 @@ cp main.cpp tex_core.h tex_mip.h tex_gl.h weapon.h weapon_art.h character.h char
 mkdir -p $P/usr/share/doc/floresta-mvp/models; cp models/* $P/usr/share/doc/floresta-mvp/models/
 mkdir -p $P/usr/share/doc/floresta-mvp/tools; cp tools/*.py $P/usr/share/doc/floresta-mvp/tools/
 cat > $P/usr/share/doc/floresta-mvp/README <<'R'
-Floresta MVP 0.22.6
+Floresta MVP 0.23.0
 Personagens: modelos-padrao masculino e feminino (220 triangulos cada, embutidos); as racas so mudam altura e grossura.
 Vegetacao: arvores de 10 a 20 m, pinheiros com tronco conico, arbustos e grama em planos cruzados (Alpha Test).
 Caverna de largada: BSP + salas e conectores (cave.h); a partida comeca no salao da fogueira e a saida e a rampa de luz.

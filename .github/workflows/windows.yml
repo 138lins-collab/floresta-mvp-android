@@ -19,11 +19,11 @@ jobs:
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-SDL2
       - name: Compilar
-        working-directory: floresta-mvp-0.22.6
+        working-directory: floresta-mvp-0.23.0
         run: |
           g++ -std=c++17 -O2 -s main.cpp -o floresta-mvp.exe $(sdl2-config --cflags --libs) -lopengl32 -pthread -static-libgcc -static-libstdc++
       - name: Empacotar (exe + DLLs)
-        working-directory: floresta-mvp-0.22.6
+        working-directory: floresta-mvp-0.23.0
         run: |
           mkdir -p ../dist
           cp floresta-mvp.exe LICENSE LICENSE-Inter.txt ../dist/
