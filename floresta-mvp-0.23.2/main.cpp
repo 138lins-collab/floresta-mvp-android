@@ -164,6 +164,16 @@
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_opengl.h>
 #include "android_port.h"   // v0.22.5-android: GLES via gl4es, dicas do SDL, toque (no desktop nao muda nada)
+#ifdef _WIN32
+// v0.23.2: o windows.h (puxado pelo SDL_opengl.h) define near/far/IN/OUT como macros vazias e min/max como funcoes-macro:
+// o codigo usa esses nomes como variaveis e funcoes (far, OUT()), entao eles saem de cena aqui.
+#undef near
+#undef far
+#undef IN
+#undef OUT
+#undef min
+#undef max
+#endif
 
 #include "tex_gl.h"
 #include "weapon.h"
