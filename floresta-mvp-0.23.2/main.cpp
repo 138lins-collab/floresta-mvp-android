@@ -163,6 +163,7 @@
 //   * Sol/lua atras de montanha => terreno E arvores ficam na sombra; arvore encoberta nao projeta sombra
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_opengl.h>
+#include "android_port.h"   // v0.22.5-android: GLES via gl4es, dicas do SDL, toque (no desktop nao muda nada)
 
 #include "tex_gl.h"
 #include "weapon.h"
@@ -256,7 +257,10 @@ constexpr float kTexel = (2.0f * kWorldHalf) / kLM;
 
 // Mundo distante: aneis aninhados (clipmap de baixa resolucao) de 80 m ate ~5 km
 constexpr int   kRings     = 8;       // v0.22.5: raios internos 200..25600 -> externo 51200 m (< kZFar)
-constexpr int   kRingCells = 16;      // celulas por largura de anel (celula = raio_interno/16 = 5..160 m)
+constexpr int   kRingCells = 16;      // celulas por largura de anel (referencia)
+// v0.23.1: resolucao por anel (celulas por largura): os aneis internos (200-800 m) sao bem mais finos e a qualidade cai gradualmente com a distancia.
+// celula = raio_interno / N: 6,25 / 16,7 / 40 / 100 / 200 / 400 / 800 / 1600 m (antes 12,5 / 25 / 50 / 100 / 200 ...)
+constexpr int   kRingN[kRings] = {32, 24, 20, 16, 16, 16, 16, 16};
 constexpr float kZNear = 0.25f, kZFar = 60000.0f;   // v0.22.5: alcance maximo ~45 km (aneis ate 51 km)
 constexpr float kRayleigh[3] = {5.8e-6f * 1.4f, 13.5e-6f * 1.4f, 33.1e-6f * 1.4f};   // Rayleigh (nivel do mar) x1,4: leve exagero artistico (v0.22.5: era x3)
 
@@ -1451,10 +1455,11 @@ float farProc(float x, float z);
 // v0.22.6: malhas d'agua. Janela (+-200 m): a agua e uma malha plana por vertice (nivel local de rio/lago) cuja borda e a propria interseccao
 // com o relevo esculpido (leito parabolico) => sempre alinhada ao leito, na largura do mapa. Blocos de 8 m inteiramente submersos viram 1 quadrado; a borda usa 4 m.
 // Lagos fora da janela: quadrados de 64 m ate ~1 km (alem: malha distante achatada + pintura).
-void buildWaterMesh() {
-    gWaterRiv.clear(); gWaterLake.clear(); gWaterRivA.clear();
+void buildWaterMesh(int part = 0) {   // v0.23.1: part 1 = janela, 2 = fitas distantes, 3 = lagos (0 = tudo); passos curtos
+    if (part == 0 || part == 1) { gWaterRiv.clear(); gWaterLake.clear(); gWaterRivA.clear(); }
     if (!macro::gW.ok) return;
     const int n = kGridVerts;
+    if (part == 0 || part == 1)
     {
         std::vector<float> lv(gWaterY);
         for (int pass = 0; pass < 2; ++pass) {   // dilata o nivel por 1 vertice: a malha cobre a encosta ate a interseccao
@@ -1521,6 +1526,7 @@ void buildWaterMesh() {
                 for (int sj = 0; sj < 2; ++sj) for (int si = 0; si < 2; ++si) quad(I + si * 2, J + sj * 2, 2);
             }
     }
+    if (part == 0 || part == 2)
     {   // rios alem da janela: fitas sobre a malha distante, no eixo EXATO do rio (inversa da deformacao de consulta), largura real (min. ~3,5 m por km para se ver de longe)
         const macro::WaterData& W = macro::gW;
         const double Rr = 24000.0, BS = macro::kWPix * macro::kRB;
@@ -1587,6 +1593,7 @@ void buildWaterMesh() {
         }
     }
     const float lim = kWorldHalf;
+    if (part == 0 || part == 3)
     {   // lagos: quadrados alinhados a grade global; fino perto, grosso longe
         const float far = 1000.0f;
         for (int pass = 1; pass < 2; ++pass) {
@@ -1614,8 +1621,10 @@ void buildWaterMesh() {
 // v0.22.4: reentrante: cur = proxima linha (0..n); n = pos-processamento. Devolve true ao terminar.
 bool generateTerrain(int& cur, bool all) {
     const int n = kGridVerts;
+    static int tail = 0, tpass = 0, trow = 0; static std::vector<float> tsrc;   // v0.23.1: estado do fim da geracao (retomavel)
     // v0.22.3: relevo = funcao PURA das coordenadas globais (macro bicubico + micro-relevo posicional). A janela so escolhe o recorte.
     if (cur == 0) {
+        tail = 0; tpass = 0; trow = 0;
         gYoff = 100.0f - std::floor(macro::height(gOx, gOz));
         gHeight.assign(size_t(n) * size_t(n), 0.0f);
         gSnow.assign(size_t(n) * size_t(n), 0.0f);
@@ -1626,7 +1635,7 @@ bool generateTerrain(int& cur, bool all) {
         gWaterY.assign(size_t(n) * size_t(n), -1e9f); gWaterFl.assign(size_t(n) * size_t(n) * 3, 0.0f);
     }
     while (cur < n) {
-        const int jEnd = all ? n : std::min(n, cur + 10);
+        const int jEnd = all ? n : std::min(n, cur + 1);   // v0.23.1: 1 linha por passo (o orcamento do quadro e verificado entre passos)
         for (int j = cur; j < jEnd; ++j) {
         for (int i = 0; i < n; ++i) {
             const float x = float(i - kGridHalf) * kTile, z = float(j - kGridHalf) * kTile;
@@ -1656,27 +1665,43 @@ bool generateTerrain(int& cur, bool all) {
         cur = jEnd;
         if (!all) return false;
     }
+    // v0.23.1: o resto e uma maquina de estados retomavel (passos curtos; o orcamento do quadro e verificado entre eles)
+    if (cur == n && tail == 0 && !all) { tpass = 0; trow = 0; tail = 1; }   // 1a vez: entra na maquina
+    if (all) { tail = 1; tpass = 0; trow = 0; }
     // Suaviza o relevo (box 3x3, 2 passadas): tira quinas e degraus da crista, mantendo as montanhas escalaveis
-    for (int pass = 0; pass < kTerrainBlur; ++pass) {
-        std::vector<float> src = gHeight;
-        for (int j = 0; j < n; ++j)
+    while (tail == 1) {
+        if (tpass >= kTerrainBlur) { tail = 2; trow = 0; break; }
+        if (trow == 0) tsrc = gHeight;
+        const int rEnd = all ? n : std::min(n, trow + 16);
+        for (int j = trow; j < rEnd; ++j)
             for (int i = 0; i < n; ++i) {
                 float sum = 0.0f;
                 for (int dj = -1; dj <= 1; ++dj)
                     for (int di = -1; di <= 1; ++di)
-                        sum += src[size_t(std::min(std::max(j + dj, 0), n - 1)) * size_t(n) + size_t(std::min(std::max(i + di, 0), n - 1))];
+                        sum += tsrc[size_t(std::min(std::max(j + dj, 0), n - 1)) * size_t(n) + size_t(std::min(std::max(i + di, 0), n - 1))];
                 gHeight[size_t(j) * size_t(n) + size_t(i)] = sum / 9.0f;
             }
+        trow = rEnd;
+        if (trow >= n) { ++tpass; trow = 0; }
+        if (!all) return false;
     }
-    shapeCaveSite();   // v0.18: platô + buraco da entrada da caverna e colina sobre os saloes
-    gEco.assign(size_t(kEcoN) * kEcoN, EcoNode{});
-    for (int j = 0; j < kEcoN; ++j)
-        for (int i = 0; i < kEcoN; ++i) {
-            const double gx = gOx + double(i * 16 - int(kWorldHalf)), gz = gOz + double(j * 16 - int(kWorldHalf));
-            const macro::Local L = macro::sample(gx, gz);
-            gEco[size_t(j) * kEcoN + size_t(i)] = {L.shrub * (0.6f + 0.8f * L.S), L.grass * (0.55f + 0.6f * L.G), L.dry};
-        }
-    buildWaterMesh();
+    if (tail == 2) { shapeCaveSite(); gEco.assign(size_t(kEcoN) * kEcoN, EcoNode{}); tail = 3; trow = 0; if (!all) return false; }   // v0.18: platô + buraco da entrada da caverna e colina sobre os saloes
+    while (tail == 3) {
+        const int rEnd = all ? kEcoN : std::min(kEcoN, trow + 8);
+        for (int j = trow; j < rEnd; ++j)
+            for (int i = 0; i < kEcoN; ++i) {
+                const double gx = gOx + double(i * 16 - int(kWorldHalf)), gz = gOz + double(j * 16 - int(kWorldHalf));
+                const macro::Local L = macro::sample(gx, gz);
+                gEco[size_t(j) * kEcoN + size_t(i)] = {L.shrub * (0.6f + 0.8f * L.S), L.grass * (0.55f + 0.6f * L.G), L.dry};
+            }
+        trow = rEnd;
+        if (trow >= kEcoN) { tail = 4; break; }
+        if (!all) return false;
+    }
+    if (!all) {   // a malha d'agua em 3 passos
+        if (tail >= 4 && tail <= 6) { buildWaterMesh(tail - 3); ++tail; if (tail <= 6) return false; }
+    } else buildWaterMesh();
+    tail = 0; tpass = 0; trow = 0; tsrc.clear(); tsrc.shrink_to_fit();
     return true;
 }
 
@@ -2075,27 +2100,40 @@ int      gFarMode = 1;
 uint32_t gFarSeed = 1;
 float    gSnowLine = 230.0f;
 
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// v0.23.2: CONTEXTO da malha distante. As funcoes de terreno distante (farProc/terrainH/farColor/estradas) leem origem, nivel do mar e a grade da
+// janela por estes acessores: na thread principal vem dos globais; no trabalhador assincrono vem de um contexto IMUTAVEL copiado no inicio da tarefa
+// (sem acesso a globais mutaveis, sem GL). A saida vai para OUT() (buffers proprios da tarefa).
+struct FarCtx { double ox = 0, oz = 0; float yoff = 0; int wincave = -1; std::vector<float> hgrid; };
+thread_local const FarCtx* tCtx = nullptr;
+struct FarMesh;
+inline double cOx() { return tCtx ? tCtx->ox : gOx; }
+inline double cOz() { return tCtx ? tCtx->oz : gOz; }
+inline float  cYoff() { return tCtx ? tCtx->yoff : gYoff; }
+inline int    cWin() { return tCtx ? tCtx->wincave : gWinCave; }
+inline float  cHeightAt(float x, float z) { return gridAt(tCtx ? tCtx->hgrid : gHeight, x, z); }
+macro::Water waterC(double gx, double gz);   // v0.23.1: cache por thread
 float farProc(float x, float z) {   // v0.22.3: o relevo distante e o mesmo do jogavel (macro + micro), em coordenadas globais
-    const double gx = gOx + double(x), gz = gOz + double(z);
+    const double gx = cOx() + double(x), gz = cOz() + double(z);
     const float hm = macro::height(gx, gz);
     // v0.22.5: a malha distante amostra espacado (celula ~ m/24); o micro-relevo (cristas de ~350 m) vira ruido alias alem disso: some com a distancia
     const float m = std::fmax(std::fabs(x), std::fabs(z));
-    const float hh = hm + macro::microHeight(gx, gz, hm, macro::rugAt(gx, gz), 1.0f, m, gWinCave >= 0 ? smooth(40.0f, 900.0f, std::hypot(x, z)) : 1.0f);   // v0.22.5: cada banda do relevo some quando a malha deixa de amostra-la (as largas ficam)
+    const float hh = hm + macro::microHeight(gx, gz, hm, macro::rugAt(gx, gz), 1.0f, m, cWin() >= 0 ? smooth(40.0f, 900.0f, std::hypot(x, z)) : 1.0f);   // v0.22.5: cada banda do relevo some quando a malha deixa de amostra-la (as largas ficam)
     float hf = macro::gI.ok ? macro::applyInfra(hh, macro::infra(gx, gz)) : hh;
     if (macro::gW.ok) {   // v0.22.6: o vale do rio so existe perto (a malha distante nao o resolve; la o rio e pintado em farColor); lagos: bacia sempre e, longe, o proprio espelho d'agua plano
-        macro::Water Wt = macro::water(gx, gz);
+        macro::Water Wt = waterC(gx, gz);
         if (Wt.anyR || Wt.anyL) {
             // v0.23.0 (Rel.03): o vale distante e escavado ate ~2,5-6 km e com largura >= ao lado da celula do anel (a malha nao resolve o canal:
             // sem isso um triangulo grande atravessa o rio e o esconde). Mesmo fator usado na fita d'agua (tf) para terreno e agua mudarem juntos.
             if (Wt.anyR && m > kWorldHalf) {
-                float R = kWorldHalf; while (R < 25600.0f && m >= R * 2.0f) R *= 2.0f;
-                Wt.rd = std::fmax(0.0f, Wt.rd - 1.45f * (R / float(kRingCells)));
+                float R = kWorldHalf; int kq = 0; while (kq < kRings - 1 && m >= R * 2.0f) { R *= 2.0f; ++kq; }
+                Wt.rd = std::fmax(0.0f, Wt.rd - 1.45f * (R / float(kRingN[kq])));
             }
             hf = macro::applyWater(hf, Wt, 1.0f - smooth(2500.0f, 6000.0f, m), 1.0f);
             if (Wt.anyL && Wt.fade >= 0.5f && Wt.lc > 0.5f && Wt.lL > 0.5f) hf += (Wt.lL - hf) * smooth(700.0f, 1100.0f, m);
         }
     }
-    return hf + gYoff;
+    return hf + cYoff();
 }
 
 // Altura "ideal": o mapa jogavel e continuado suavemente pela funcao distante.
@@ -2103,7 +2141,7 @@ float terrainH(float x, float z) {
     const float ex = std::max(std::fabs(x) - kWorldHalf, 0.0f);
     const float ez = std::max(std::fabs(z) - kWorldHalf, 0.0f);
     const float dE = std::sqrt(ex * ex + ez * ez);
-    if (dE <= 0.0f) return heightAt(x, z);
+    if (dE <= 0.0f) return cHeightAt(x, z);
     // v0.23.1: fora da janela a altura e SEMPRE a funcao distante (o terreno nunca e "estendido" a partir da borda: gridAt prende as coordenadas
     // e prolongava a altura da borda ate 300 m, enchendo vales e cobrindo rios). A continuidade vem de um desvio (janela - distante) medido no
     // ponto da BORDA mais proximo, que se dissolve com a distancia: em dE = 0 iguala a janela exatamente; em dE >= 150 m e so farProc.
@@ -2111,7 +2149,7 @@ float terrainH(float x, float z) {
     const float fp = farProc(x, z);
     const float k = 1.0f - smooth(0.0f, 150.0f, dE);
     if (k <= 0.0f) return fp;
-    return fp + (heightAt(bx, bz) - farProc(bx, bz)) * k;
+    return fp + (cHeightAt(bx, bz) - farProc(bx, bz)) * k;
 }
 
 // Altura da superficie REAL desenhada (a malha, nao a funcao). As cascatas de sombra usam esta,
@@ -2122,7 +2160,7 @@ float surfaceH(float x, float z) {
     int k = 0;
     float R = kWorldHalf;
     while (k < kRings - 1 && m >= R * 2.0f) { R *= 2.0f; ++k; }
-    const float c = R / float(kRingCells);
+    const float c = R / float(kRingN[k]);
     const float fx = x / c, fz = z / c;
     const float ix = std::floor(fx), iz = std::floor(fz);
     const float tx = fx - ix, tz = fz - iz;
@@ -2136,34 +2174,74 @@ struct FarMesh {
     std::vector<float> pos, nrm, col;
     std::vector<uint32_t> idx;
     std::vector<FarBlock> blocks;
+    std::vector<float> rpos, rnrm, rcol;   // v0.23.1: faixas de estrada (geometria) nas distancias intermediarias
+    std::vector<uint32_t> ridx;
 } gFar;
+thread_local bool gFarNoRoad = false;   // farColor sem a pintura da estrada (cor do terreno sob a faixa)
+thread_local FarMesh* tOut = nullptr;
+inline FarMesh& OUT() { return tOut ? *tOut : gFar; }
 bool farBlockVisible(float cx, float cy, float cz, float r);   // definida junto de gFrustum
 
+// ruido de valor suave em coordenadas globais (escala em metros): base da macro-textura do terreno distante
+static float farNoise(double gx, double gz, double scale, uint32_t seed) {
+    const double fx = (gx + 4.0e6) / scale, fz = (gz + 4.0e6) / scale;
+    const int ix = int(std::floor(fx)), iz = int(std::floor(fz));
+    const float tx = smooth(0.0f, 1.0f, float(fx - ix)), tz = smooth(0.0f, 1.0f, float(fz - iz));
+    return lerp(lerp(hashF(ix, iz, seed), hashF(ix + 1, iz, seed), tx), lerp(hashF(ix, iz + 1, seed), hashF(ix + 1, iz + 1, seed), tx), tz);
+}
 void farColor(float h, float ny, float v, float out[3], float x, float z, float cell = 0.0f) {
-    const double gx = gOx + double(x), gz = gOz + double(z);
+    const double gx = cOx() + double(x), gz = cOz() + double(z);
     const macro::Local L = macro::sample(gx, gz);
-    const float alt = h - gYoff;
+    const float alt = h - cYoff();
+    // v0.23.1: MACRO-TEXTURA procedural em 3 escalas (global, sem textura gigante): manchas de ~180 m (visiveis de 150 m a ~16 km),
+    // ~1,1 km (600 m a ~48 km) e regional ~6 km. Sobrepoem-se com smoothstep; a identidade vem do bioma (abaixo).
+    const float mdist = std::fmax(std::fabs(x), std::fabs(z));
+    const float w1 = smooth(150.0f, 700.0f, mdist) * (1.0f - smooth(8000.0f, 20000.0f, mdist));
+    const float w2 = smooth(600.0f, 3000.0f, mdist) * (1.0f - smooth(24000.0f, 48000.0f, mdist));
+    const float w3 = smooth(3000.0f, 12000.0f, mdist);
+    const float n1 = farNoise(gx, gz, 180.0, 11u), n2 = farNoise(gx, gz, 1100.0, 23u), n3 = farNoise(gx, gz, 6000.0, 37u);
+    const float mk = (n1 - 0.5f) * w1 + 0.8f * (n2 - 0.5f) * w2 + 0.6f * (n3 - 0.5f) * w3;   // variacao combinada (~ -0.5..0.5)
     const float sn = macro::snowOf(L, alt, gx, gz);
-    const float rockF = std::fmax(smooth(0.80f, 0.55f, ny), 0.8f * smooth(250.0f, 380.0f, alt));
-    const float snowF = smooth(0.35f, 0.9f, sn) * (0.45f + 0.55f * ny);
-    const float treeD = smooth(0.12f, 0.8f, L.tree * (0.35f + L.T));            // 0 sem arvores .. 1 mata densa
+    const float rockF = std::fmin(1.0f, std::fmax(std::fmax(smooth(0.80f, 0.55f, ny), 0.8f * smooth(250.0f, 380.0f, alt)) + 0.9f * mk * smooth(0.95f, 0.75f, ny), 0.0f));   // afloramentos conforme a inclinacao
+    const float snowF = smooth(0.35f, 0.9f, sn + 0.5f * mk * smooth(0.2f, 0.6f, sn)) * (0.45f + 0.55f * ny);   // neve com falhas de rocha/solo exposto
+    float treeD = smooth(0.12f, 0.8f, L.tree * (0.35f + L.T));            // 0 sem arvores .. 1 mata densa
+    treeD = std::fmin(1.0f, std::fmax(0.0f, treeD * (1.0f + 1.6f * mk)));   // clareiras e adensamentos da mata (segue a distribuicao real, so a modula)
     const float farShade = 1.0f - 0.22f * treeD * (1.0f - smooth(0.35f, 0.9f, sn));   // v0.22.5: FAR SHADOWS: o chao sob mata densa fica sombreado (copas projetam sombra), menos na neve
     float fo[3];
     const float cf = L.conif;
     const float forest[2][3] = {{0.06f, 0.20f, 0.07f}, {0.04f, 0.13f, 0.07f}};
-    for (int q = 0; q < 3; ++q) fo[q] = lerp(L.ground[q] * 1.15f, lerp(forest[0][q], forest[1][q], cf), treeD) * v;
+    float gcol[3] = {L.ground[0] * 1.15f, L.ground[1] * 1.15f, L.ground[2] * 1.15f};
+    {   // identidade dos biomas secos / pantano: manchas de solo exposto, vegetacao e lama
+        const float dry = L.dry;
+        if (dry > 0.25f) {   // savana, estepe, caatinga, deserto: solo exposto x capim seco x vegetacao escura
+            const float bare = smooth(0.52f, 0.78f, n1 * 0.6f + n2 * 0.4f) * smooth(0.25f, 0.7f, dry) * std::fmax(w1, w2) * 0.65f;
+            const float veg = smooth(0.40f, 0.15f, n2) * smooth(0.25f, 0.6f, dry) * w2 * 0.35f;
+            const float soil[3] = {0.50f, 0.37f, 0.21f}, scrub[3] = {0.30f, 0.32f, 0.14f};
+            for (int q = 0; q < 3; ++q) gcol[q] = lerp(lerp(gcol[q], soil[q], bare), scrub[q], veg);
+        }
+        if (L.biome == 15) {   // pantano: verdes escuros, lama e areas alagadas escuras
+            const float mud = smooth(0.50f, 0.74f, n1) * std::fmax(w1, 0.3f * w2) * 0.65f, wet = smooth(0.45f, 0.20f, n2) * w2 * 0.5f;
+            const float mc[3] = {0.14f, 0.11f, 0.07f}, wc[3] = {0.05f, 0.11f, 0.09f};
+            for (int q = 0; q < 3; ++q) gcol[q] = lerp(lerp(gcol[q], mc[q], mud), wc[q], wet);
+        }
+    }
+    const float ftone = 1.0f + 0.55f * mk;   // tonalidade/densidade de copas varia em manchas
+    for (int q = 0; q < 3; ++q) fo[q] = lerp(gcol[q], lerp(forest[0][q], forest[1][q], cf) * ftone, treeD) * v;
     const float rk[3] = {0.34f * v, 0.31f * v, 0.28f * v};
     const float sw[3] = {0.68f * (0.80f + 0.20f * ny), 0.73f * (0.80f + 0.20f * ny), 0.84f * (0.82f + 0.18f * ny)};   // v0.22.4: neve distante mais escura e azulada
     const float sand[3] = {0.40f, 0.36f, 0.24f};
-    const float beach = smooth(gYoff + 3.0f, gYoff + 0.2f, h) * (1.0f - snowF);
+    const float beach = smooth(cYoff() + 3.0f, cYoff() + 0.2f, h) * (1.0f - snowF);
     for (int q = 0; q < 3; ++q) out[q] = lerp(lerp(lerp(fo[q] * farShade, rk[q], rockF), sw[q], snowF), sand[q] * v, beach);
     if (macro::gI.ok) {   // v0.22.5: praca da cidade (pedra) e estrada distante (so as largas se enxergam: pedra clara / terra escura)
         const macro::Infra I = macro::infra(gx, gz);
         // v0.22.5: a faixa da estrada engorda com o tamanho da celula da malha (senao os vertices "perdem" a estrada e ela vira pontilhado a distancia)
+        // v0.23.1: a faixa nao e mais "engordada" sem limite; o suporte espacial segue a celula (continuidade entre vertices), mas o CONTRASTE cai com a
+        // cobertura (largura real / celula): estrada subpixel vira um traco fraco continuo, em vez de uma faixa larga. De perto (celula <= 12 m) e a pintura de sempre.
         const float wide = std::fmin(30.0f, std::fmax(macro::kRoadEdge, cell * 0.7f));
-        const float rwf = I.dRoad < 1e8f ? (1.0f - smooth(macro::kRoadCore, wide, I.dRoad)) * (cell > 12.0f ? 0.75f : 1.0f) : 0.0f;
-        const float rpaint = std::fmax(I.road, rwf);
-        if (I.plaza > 0.0f || rpaint > 0.0f) {
+        const float cov = cell > 12.0f ? std::fmax(0.18f, std::fmin(1.0f, 12.0f / cell)) : 1.0f;
+        const float rwf = I.dRoad < 1e8f ? (1.0f - smooth(macro::kRoadCore, wide, I.dRoad)) * cov : 0.0f;
+        const float rpaint = gFarNoRoad ? 0.0f : std::fmax(I.road, rwf);
+        if (I.plaza > 0.0f || rpaint > 0.0f) {   // (faixas geometricas cobrem 200 m-3 km: ver buildRoadRibbons)
             static const float kSt[3] = {0.36f, 0.35f, 0.33f}, kDt[3] = {0.22f, 0.16f, 0.10f}, kPk[3] = {0.44f, 0.50f, 0.60f}, kSd[3] = {0.52f, 0.44f, 0.30f};
             for (int q = 0; q < 3; ++q) {
                 float rc = lerp(kDt[q], kSt[q], I.stone) * v;
@@ -2174,7 +2252,7 @@ void farColor(float h, float ny, float v, float out[3], float x, float z, float 
         }
     }
     if (macro::gW.ok) {   // v0.22.6: rios e lagos distantes: pintados na malha (o rio engorda com a celula, como as estradas, e some aos poucos: so as vazoes grandes sobram ao longe)
-        const macro::Water Wt = macro::water(gx, gz);
+        const macro::Water Wt = waterC(gx, gz);
         if (Wt.anyR || Wt.anyL) {
             float wk = 0.0f;
             if (Wt.anyL && Wt.lL > 0.5f) wk = smooth(0.44f, 0.56f, Wt.lc);
@@ -2191,7 +2269,7 @@ void farColor(float h, float ny, float v, float out[3], float x, float z, float 
 // v0.23.0 (Rel.03): variacao de brilho do chao distante por ruido SUAVE em coordenadas globais (antes: hash por celula = "quadriculado" que
 // muda de escala a cada anel). Amplitude some com a distancia, entao nao ha degrau de cor entre aneis nem na borda da janela.
 float farVar(float x, float z) {
-    const double gx = gOx + double(x) + 4.0e6, gz = gOz + double(z) + 4.0e6;
+    const double gx = cOx() + double(x) + 4.0e6, gz = cOz() + double(z) + 4.0e6;
     const double fx = gx / 48.0, fz = gz / 48.0;
     const int ix = int(std::floor(fx)), iz = int(std::floor(fz));
     const float tx = smooth(0.0f, 1.0f, float(fx - ix)), tz = smooth(0.0f, 1.0f, float(fz - iz));
@@ -2200,149 +2278,374 @@ float farVar(float x, float z) {
     return 1.0f + (n - 0.5f) * 0.20f * (1.0f - smooth(600.0f, 6000.0f, m));
 }
 
-// emite um vertice da malha distante (posicao, normal por gradiente, cor)
-float addFarVertex(float x, float z, float hOverride, float c, float cellC, float& ymin, float& ymax) {
-    const float h = hOverride > -1e8f ? hOverride : terrainH(x, z);
-    float gx = terrainH(x - c, z) - terrainH(x + c, z);
-    float gz = terrainH(x, z - c) - terrainH(x, z + c);
-    float gy = 2.0f * c;
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// v0.23.1: geracao da malha distante INCREMENTAL e retomavel. Um bloco (lado de anel) vira um "job" com etapas (alturas -> vertices -> niveis de LOD
+// -> celulas -> saias); o relogio e consultado DENTRO dos loops (por linha / por celula), entao uma chamada nunca passa muito do orcamento.
+// Alturas base calculadas uma vez e reutilizadas (normais por diferencas dos vizinhos: antes eram 4 terrainH extras por vertice).
+thread_local Uint64 gFarDeadline = 0;   // 0 = sem limite (geracao bloqueante)
+thread_local const std::atomic<bool>* tAbort = nullptr;   // v0.23.2: cancelamento cooperativo da tarefa assincrona
+inline bool farTimeUp() {
+    if (tAbort && tAbort->load(std::memory_order_relaxed)) return true;
+    return gFarDeadline != 0 && SDL_GetPerformanceCounter() >= gFarDeadline;
+}
+
+// cache de hidrografia por coordenada (direto-mapeado, por thread): farProc/farColor/teste de LOD consultam os mesmos pontos
+macro::Water waterC(double gx, double gz) {
+    struct E { double x, z; macro::Water w; bool ok; };
+    static thread_local std::vector<E> tab(2048);
+    uint64_t kx, kz; std::memcpy(&kx, &gx, 8); std::memcpy(&kz, &gz, 8);
+    uint64_t h = kx * 0x9E3779B97F4A7C15ull ^ (kz + 0x7F4A7C15ull) * 0xC2B2AE3D27D4EB4Full; h ^= h >> 29;
+    E& e = tab[size_t(h & 2047u)];
+    if (e.ok && e.x == gx && e.z == gz) return e.w;
+    e.x = gx; e.z = gz; e.w = macro::water(gx, gz); e.ok = true;
+    return e.w;
+}
+
+struct FarJob {
+    bool active = false;
+    int stage = 0, row = 0, col = 0;
+    float x0 = 0, z0 = 0, x1 = 0, z1 = 0, c = 0, sx = 0, sz = 0, ymin = 1e9f, ymax = -1e9f;
+    int nx = 0, nz = 0, vx = 0, ringK = 0;
+    uint32_t base = 0; size_t idx0 = 0;
+    std::vector<float> hv;
+    std::vector<uint8_t> lv;
+};
+thread_local FarJob gFJ;
+
+void farPush(float x, float z, float h, float gx, float gy, float gz, float cellC, FarJob& J) {
     const float il = 1.0f / std::sqrt(gx * gx + gy * gy + gz * gz);
     gx *= il; gy *= il; gz *= il;
     float rgb[3];
     farColor(h, gy, farVar(x, z), rgb, x, z, cellC);
-    ymin = std::fmin(ymin, h); ymax = std::fmax(ymax, h);
-    gFar.pos.insert(gFar.pos.end(), {x, h, z});
-    gFar.nrm.insert(gFar.nrm.end(), {gx, gy, gz});
-    gFar.col.insert(gFar.col.end(), {rgb[0], rgb[1], rgb[2]});
-    return h;
+    J.ymin = std::fmin(J.ymin, h); J.ymax = std::fmax(J.ymax, h);
+    OUT().pos.insert(OUT().pos.end(), {x, h, z});
+    OUT().nrm.insert(OUT().nrm.end(), {gx, gy, gz});
+    OUT().col.insert(OUT().col.end(), {rgb[0], rgb[1], rgb[2]});
+}
+// vertice solto (celulas refinadas): normal por terrainH vizinhos
+void addFarVertex(float x, float z, float hOverride, float c, FarJob& J) {
+    const float h = hOverride > -1e8f ? hOverride : terrainH(x, z);
+    farPush(x, z, h, terrainH(x - c, z) - terrainH(x + c, z), 2.0f * c, terrainH(x, z - c) - terrainH(x, z + c), c, J);
 }
 
-void addFarGrid(float x0, float z0, float x1, float z1, int nx, int nz, float c) {
-    const uint32_t base = uint32_t(gFar.pos.size() / 3);
-    const size_t idx0 = gFar.idx.size();
-    float ymin = 1e9f, ymax = -1e9f;
-    const int vx = nx + 1;
-    std::vector<float> hv(size_t(vx) * size_t(nz + 1));
-    const float sx = (x1 - x0) / float(nx), sz = (z1 - z0) / float(nz);
-    for (int j = 0; j <= nz; ++j)
-        for (int i = 0; i <= nx; ++i)
-            hv[size_t(j) * vx + i] = addFarVertex(x0 + sx * float(i), z0 + sz * float(j), -1e9f, c, c, ymin, ymax);
-    // ---- LOD adaptativo (v0.23.0): nivel 0..2 por celula (1x, 2x, 4x). Mais detalhe onde ha rio/lago/costa e onde o relevo e "complexo" (cristas: preserva a silhueta);
-    // o perimetro do bloco nunca e refinado (as bordas entre aneis seguem como antes, com saias). Diferenca maxima de 1 nivel entre vizinhas;
-    // nas bordas com vizinha mais grossa os vertices extras recebem a altura interpolada dela (costura sem fresta; transicao gradual celula a celula).
-    float Rr = 16.0f * c; int ringK = 0; while (Rr > kWorldHalf * 1.5f) { Rr *= 0.5f; ++ringK; }
-    std::vector<uint8_t> lv(size_t(nx) * size_t(nz), 0);
-    if (!std::getenv("FL_NOLOD")) {
-        for (int j = 1; j < nz - 1; ++j)
-            for (int i = 1; i < nx - 1; ++i) {
-                const float h00 = hv[size_t(j) * vx + i], h10 = hv[size_t(j) * vx + i + 1], h01 = hv[size_t(j + 1) * vx + i], h11 = hv[size_t(j + 1) * vx + i + 1];
-                const float cx = x0 + sx * (float(i) + 0.5f), cz = z0 + sz * (float(j) + 0.5f);
-                const float hc = terrainH(cx, cz);
-                const float curv = std::fabs(hc - 0.25f * (h00 + h10 + h01 + h11));
-                const float mn = std::fmin(std::fmin(h00, h10), std::fmin(h01, h11)), mx = std::fmax(std::fmax(h00, h10), std::fmax(h01, h11));
-                bool wet = std::fmin(mn, hc) < gYoff + 0.6f && std::fmax(mx, hc) > gYoff - 0.6f;   // costa dentro da celula
-                if (!wet && macro::gW.ok && (ringK <= 6)) {
-                    const float px[5] = {0.0f, -0.5f, 0.5f, -0.5f, 0.5f}, pz[5] = {0.0f, -0.5f, -0.5f, 0.5f, 0.5f};
-                    for (int q = 0; q < 5 && !wet; ++q) {
-                        const macro::Water w = macro::water(gOx + double(cx + px[q] * sx), gOz + double(cz + pz[q] * sz));
-                        if (w.fade < 0.5f) continue;
-                        if (w.anyR && w.rd < w.rhw + macro::bankW(w.rhw) + 1.3f * c) wet = true;
-                        if (w.anyL && w.lc > 0.05f) wet = true;
-                    }
-                }
-                int L = 0;
-                if (wet) L = ringK <= 3 ? 2 : 1;
-                if (curv > 0.10f * c) L = std::max(L, 1);
-                if (curv > 0.35f * c && ringK <= 5) L = 2;
-                lv[size_t(j) * nx + i] = uint8_t(L);
+void farGridBegin(float x0, float z0, float x1, float z1, int nx, int nz, float c) {
+    FarJob& J = gFJ;
+    J = FarJob();
+    J.active = true; J.x0 = x0; J.z0 = z0; J.x1 = x1; J.z1 = z1; J.nx = nx; J.nz = nz; J.c = c; J.vx = nx + 1;
+    J.sx = (x1 - x0) / float(nx); J.sz = (z1 - z0) / float(nz);
+    J.base = uint32_t(OUT().pos.size() / 3); J.idx0 = OUT().idx.size();
+    J.hv.assign(size_t(J.vx) * size_t(nz + 1), 0.0f);
+    J.lv.assign(size_t(nx) * size_t(nz), 0);
+    float Rr = float(nx > nz ? nz : nx) * c; int k = 0; while (Rr > kWorldHalf * 1.5f) { Rr *= 0.5f; ++k; }   // raio interno do anel
+    J.ringK = k;
+}
+
+// avanca o job ate acabar (true) ou o orcamento esgotar (false)
+bool farGridStep() {
+    FarJob& J = gFJ;
+    const int nx = J.nx, nz = J.nz, vx = J.vx; const float c = J.c;
+    if (J.stage == 0) {   // alturas base
+        for (; J.row <= nz; ++J.row) {
+            for (int i = 0; i <= nx; ++i) J.hv[size_t(J.row) * vx + i] = terrainH(J.x0 + J.sx * float(i), J.z0 + J.sz * float(J.row));
+            if (farTimeUp()) { ++J.row; if (J.row > nz) { J.stage = 1; J.row = 0; } return false; }
+        }
+        J.stage = 1; J.row = 0;
+    }
+    if (J.stage == 1) {   // vertices base (normal pelas alturas vizinhas, cor)
+        for (; J.row <= nz; ++J.row) {
+            const int j = J.row;
+            for (int i = 0; i <= nx; ++i) {
+                const int il = std::max(i - 1, 0), ir = std::min(i + 1, nx), jl = std::max(j - 1, 0), jr = std::min(j + 1, nz);
+                const float h = J.hv[size_t(j) * vx + i];
+                farPush(J.x0 + J.sx * float(i), J.z0 + J.sz * float(j), h, J.hv[size_t(j) * vx + il] - J.hv[size_t(j) * vx + ir], c * float(ir - il),
+                        J.hv[size_t(jl) * vx + i] - J.hv[size_t(jr) * vx + i], c, J);
             }
+            if (farTimeUp()) { ++J.row; if (J.row > nz) { J.stage = 2; J.row = 0; } return false; }
+        }
+        J.stage = 2; J.row = 0;
+    }
+    if (J.stage == 2) {   // nivel de LOD por celula (erro geometrico projetado)
+        if (std::getenv("FL_NOLOD")) { J.stage = 4; J.row = 0; J.col = 0; }
+        else {
+            for (; J.row < nz; ++J.row) {
+                const int j = J.row;
+                if (j >= 1 && j < nz - 1)
+                    for (int i = 1; i < nx - 1; ++i) {
+                        const float h00 = J.hv[size_t(j) * vx + i], h10 = J.hv[size_t(j) * vx + i + 1], h01 = J.hv[size_t(j + 1) * vx + i], h11 = J.hv[size_t(j + 1) * vx + i + 1];
+                        const float cx = J.x0 + J.sx * (float(i) + 0.5f), cz = J.z0 + J.sz * (float(j) + 0.5f);
+                        const float mn = std::fmin(std::fmin(h00, h10), std::fmin(h01, h11)), mx = std::fmax(std::fmax(h00, h10), std::fmax(h01, h11));
+                        const float rel = mx - mn;
+                        // erro (m) da celula grossa contra o centro real; projetado: px = erro / distancia * ~700 (foco tipico em 720p)
+                        const float hc = terrainH(cx, cz);
+                        const float curv = std::fabs(hc - 0.25f * (h00 + h10 + h01 + h11));
+                        const float dist = std::fmax(std::fmax(std::fabs(cx), std::fabs(cz)), 100.0f);
+                        const float px = curv / dist * 700.0f;
+                        int L = 0;
+                        if (px > 3.5f) L = 1;
+                        if (px > 9.0f && J.ringK <= 4) L = 2;
+                        // agua/costa: so refina onde ha mudanca REAL de superficie (planos de brejo quase ao nivel do mar nao contam)
+                        if (L < 2 && rel > 0.015f * c + 0.25f) {
+                            bool wet = std::fmin(mn, hc) < cYoff() - 0.05f && std::fmax(mx, hc) > cYoff() + 0.05f;   // cruza a linha d'agua
+                            if (!wet && macro::gW.ok && J.ringK <= 5) {
+                                const macro::Water w = waterC(cOx() + double(cx), cOz() + double(cz));
+                                if (w.fade >= 0.5f && ((w.anyR && w.rd < w.rhw + macro::bankW(w.rhw) + 1.0f * c) || (w.anyL && w.lc > 0.05f))) wet = true;
+                            }
+                            if (wet) L = std::max(L, J.ringK == 0 ? 2 : 1);
+                        }
+                        J.lv[size_t(j) * nx + i] = uint8_t(L);
+                    }
+                if (farTimeUp()) { ++J.row; if (J.row >= nz) { J.stage = 3; J.row = 0; } return false; }
+            }
+            J.stage = 3; J.row = 0;
+        }
+    }
+    if (J.stage == 3) {   // suaviza: no maximo 1 nivel de diferenca entre vizinhas; perimetro sempre no nivel base
         for (int pass = 0; pass < 2; ++pass)
             for (int j = 1; j < nz - 1; ++j)
                 for (int i = 1; i < nx - 1; ++i) {
-                    int m = lv[size_t(j) * nx + i];
-                    m = std::max(m, int(lv[size_t(j) * nx + i - 1]) - 1); m = std::max(m, int(lv[size_t(j) * nx + i + 1]) - 1);
-                    m = std::max(m, int(lv[size_t(j - 1) * nx + i]) - 1); m = std::max(m, int(lv[size_t(j + 1) * nx + i]) - 1);
-                    if (i == 1 || j == 1 || i == nx - 2 || j == nz - 2) { if (m > 0) m = 0; }   // celulas junto ao perimetro ficam no nivel base
-                    lv[size_t(j) * nx + i] = uint8_t(m);
+                    int m = J.lv[size_t(j) * nx + i];
+                    m = std::max(m, int(J.lv[size_t(j) * nx + i - 1]) - 1); m = std::max(m, int(J.lv[size_t(j) * nx + i + 1]) - 1);
+                    m = std::max(m, int(J.lv[size_t(j - 1) * nx + i]) - 1); m = std::max(m, int(J.lv[size_t(j + 1) * nx + i]) - 1);
+                    if (i == 1 || j == 1 || i == nx - 2 || j == nz - 2) { if (m > 0) m = 0; }
+                    J.lv[size_t(j) * nx + i] = uint8_t(m);
                 }
+        J.stage = 4; J.row = 0; J.col = 0;
     }
-    for (int j = 0; j < nz; ++j) {
-        for (int i = 0; i < nx; ++i) {
-            const int L = lv[size_t(j) * nx + i];
-            const uint32_t a = base + uint32_t(j * vx + i), b = a + 1, d = a + uint32_t(vx), e = d + 1;
-            if (L == 0) { gFar.idx.insert(gFar.idx.end(), {a, d, b, b, d, e}); continue; }
-            const int n = 1 << L; const float cl = c / float(n);
-            const float cxa = x0 + sx * float(i), cza = z0 + sz * float(j);
-            const uint32_t fb = uint32_t(gFar.pos.size() / 3);
-            const int nbL[4] = {int(lv[size_t(j) * nx + i - 1]), int(lv[size_t(j) * nx + i + 1]), int(lv[size_t(j - 1) * nx + i]), int(lv[size_t(j + 1) * nx + i])};   // -x, +x, -z, +z
-            for (int bb = 0; bb <= n; ++bb)
-                for (int aa = 0; aa <= n; ++aa) {
-                    const float tu = float(aa) / float(n), tv = float(bb) / float(n);
-                    float hO = -1e9f;
-                    // aresta compartilhada com vizinha mais grossa: altura = linear nos segmentos dela
-                    int edge = -1; float t = 0.0f;
-                    if (aa == 0 && nbL[0] < L) { edge = 0; t = tv; } else if (aa == n && nbL[1] < L) { edge = 1; t = tv; }
-                    else if (bb == 0 && nbL[2] < L) { edge = 2; t = tu; } else if (bb == n && nbL[3] < L) { edge = 3; t = tu; }
-                    if (edge >= 0) {
-                        const int nn = 1 << nbL[edge]; const float ts = t * float(nn); const int sg = std::min(nn - 1, int(ts)); const float u = ts - float(sg);
-                        const float qa = float(sg) / float(nn), qb = float(sg + 1) / float(nn);
-                        auto P = [&](float q, float& px, float& pz) { if (edge < 2) { px = cxa + (edge == 1 ? sx : 0.0f); pz = cza + sz * q; } else { px = cxa + sx * q; pz = cza + (edge == 3 ? sz : 0.0f); } };
-                        float ax, az, bx, bz; P(qa, ax, az); P(qb, bx, bz);
-                        hO = lerp(terrainH(ax, az), terrainH(bx, bz), u);
+    if (J.stage == 4) {   // celulas (triangulos); as refinadas geram vertices proprios, costurados nas arestas com vizinha mais grossa
+        for (; J.row < nz; ++J.row) {
+            for (; J.col < nx; ++J.col) {
+                const int i = J.col, j = J.row;
+                const int L = J.lv[size_t(j) * nx + i];
+                const uint32_t a = J.base + uint32_t(j * vx + i), b = a + 1, d = a + uint32_t(vx), e = d + 1;
+                if (L == 0) { OUT().idx.insert(OUT().idx.end(), {a, d, b, b, d, e}); continue; }
+                const int n = 1 << L; const float cl = c / float(n);
+                const float cxa = J.x0 + J.sx * float(i), cza = J.z0 + J.sz * float(j);
+                const uint32_t fb = uint32_t(OUT().pos.size() / 3);
+                const int nbL[4] = {int(J.lv[size_t(j) * nx + i - 1]), int(J.lv[size_t(j) * nx + i + 1]), int(J.lv[size_t(j - 1) * nx + i]), int(J.lv[size_t(j + 1) * nx + i])};
+                for (int bb = 0; bb <= n; ++bb)
+                    for (int aa = 0; aa <= n; ++aa) {
+                        const float tu = float(aa) / float(n), tv = float(bb) / float(n);
+                        float hO = -1e9f; int edge = -1; float t = 0.0f;
+                        if (aa == 0 && nbL[0] < L) { edge = 0; t = tv; } else if (aa == n && nbL[1] < L) { edge = 1; t = tv; }
+                        else if (bb == 0 && nbL[2] < L) { edge = 2; t = tu; } else if (bb == n && nbL[3] < L) { edge = 3; t = tu; }
+                        if (edge >= 0) {
+                            const int nn = 1 << nbL[edge]; const float ts = t * float(nn); const int sg = std::min(nn - 1, int(ts)); const float u = ts - float(sg);
+                            const float qa = float(sg) / float(nn), qb = float(sg + 1) / float(nn);
+                            auto P = [&](float q, float& px, float& pz) { if (edge < 2) { px = cxa + (edge == 1 ? J.sx : 0.0f); pz = cza + J.sz * q; } else { px = cxa + J.sx * q; pz = cza + (edge == 3 ? J.sz : 0.0f); } };
+                            float ax, az, bx, bz; P(qa, ax, az); P(qb, bx, bz);
+                            // pontos coincidentes com vertices base reaproveitam a altura ja calculada
+                            hO = lerp(terrainH(ax, az), terrainH(bx, bz), u);
+                        }
+                        addFarVertex(cxa + J.sx * tu, cza + J.sz * tv, hO, cl, J);
                     }
-                    addFarVertex(cxa + sx * tu, cza + sz * tv, hO, cl, cl, ymin, ymax);
-                }
-            for (int bb = 0; bb < n; ++bb)
-                for (int aa = 0; aa < n; ++aa) {
-                    const uint32_t q0 = fb + uint32_t(bb * (n + 1) + aa), q1 = q0 + 1, q2 = q0 + uint32_t(n + 1), q3 = q2 + 1;
-                    gFar.idx.insert(gFar.idx.end(), {q0, q2, q1, q1, q2, q3});
-                }
+                for (int bb = 0; bb < n; ++bb)
+                    for (int aa = 0; aa < n; ++aa) {
+                        const uint32_t q0 = fb + uint32_t(bb * (n + 1) + aa), q1 = q0 + 1, q2 = q0 + uint32_t(n + 1), q3 = q2 + 1;
+                        OUT().idx.insert(OUT().idx.end(), {q0, q2, q1, q1, q2, q3});
+                    }
+                if (farTimeUp()) { ++J.col; if (J.col >= nx) { J.col = 0; ++J.row; } if (J.row >= nz) break; return false; }
+            }
+            J.col = 0;
         }
+        J.stage = 5;
     }
     // saias: duplicam o perimetro mais embaixo para tapar as frestas entre aneis de resolucao diferente
+    const uint32_t base = J.base;
     const float drop = c * 1.2f + 4.0f;
     auto skirt = [&](uint32_t p, uint32_t q) {
-        const uint32_t n = uint32_t(gFar.pos.size() / 3);
+        const uint32_t n = uint32_t(OUT().pos.size() / 3);
         for (uint32_t s : {p, q}) {
-            gFar.pos.insert(gFar.pos.end(), {gFar.pos[s * 3], gFar.pos[s * 3 + 1] - drop, gFar.pos[s * 3 + 2]});
-            gFar.nrm.insert(gFar.nrm.end(), {gFar.nrm[s * 3], gFar.nrm[s * 3 + 1], gFar.nrm[s * 3 + 2]});
-            gFar.col.insert(gFar.col.end(), {gFar.col[s * 3], gFar.col[s * 3 + 1], gFar.col[s * 3 + 2]});
+            OUT().pos.insert(OUT().pos.end(), {OUT().pos[s * 3], OUT().pos[s * 3 + 1] - drop, OUT().pos[s * 3 + 2]});
+            OUT().nrm.insert(OUT().nrm.end(), {OUT().nrm[s * 3], OUT().nrm[s * 3 + 1], OUT().nrm[s * 3 + 2]});
+            OUT().col.insert(OUT().col.end(), {OUT().col[s * 3], OUT().col[s * 3 + 1], OUT().col[s * 3 + 2]});
         }
-        gFar.idx.insert(gFar.idx.end(), {p, q, n + 1, p, n + 1, n});
+        OUT().idx.insert(OUT().idx.end(), {p, q, n + 1, p, n + 1, n});
     };
-    for (int i = 0; i < nx; ++i) {
-        skirt(base + uint32_t(i), base + uint32_t(i + 1));
-        skirt(base + uint32_t(nz * vx + i), base + uint32_t(nz * vx + i + 1));
-    }
-    for (int j = 0; j < nz; ++j) {
-        skirt(base + uint32_t(j * vx), base + uint32_t((j + 1) * vx));
-        skirt(base + uint32_t(j * vx + nx), base + uint32_t((j + 1) * vx + nx));
-    }
-    const float hx = 0.5f * std::fabs(x1 - x0), hz = 0.5f * std::fabs(z1 - z0), hy = 0.5f * (ymax - ymin) + c * 1.2f + 4.0f;
-    gFar.blocks.push_back({idx0, gFar.idx.size() - idx0, 0.5f * (x0 + x1), 0.5f * (ymin + ymax), 0.5f * (z0 + z1), std::sqrt(hx * hx + hz * hz + hy * hy)});
-}
-
-// v0.22.4: reentrante: cur = anel*4 + lado; devolve true ao terminar
-bool buildFarMesh(int& cur, bool all) {
-    if (cur == 0) { gFar.pos.clear(); gFar.nrm.clear(); gFar.col.clear(); gFar.idx.clear(); gFar.blocks.clear(); }
-    int done = 0;
-    for (; cur < kRings * 4; ++cur) {
-        if (!all && done >= 1) return false;   // 1 lado por fatia
-        ++done;
-        const int k = cur >> 2, side = cur & 3;
-        float R = kWorldHalf;
-        for (int q = 0; q < k; ++q) R *= 2.0f;
-        const float a = R, b = 2.0f * R, c = a / float(kRingCells);
-        const int nl = int(2.0f * b / c + 0.5f);   // 64 celulas no lado longo
-        const int ns = int(2.0f * a / c + 0.5f);   // 32 celulas no lado curto
-        if (side == 0) addFarGrid(-b,  a,  b,  b, nl, kRingCells, c);   // +Z
-        else if (side == 1) addFarGrid(-b, -b,  b, -a, nl, kRingCells, c);   // -Z
-        else if (side == 2) addFarGrid( a, -a,  b,  a, kRingCells, ns, c);   // +X
-        else addFarGrid(-b, -a, -a,  a, kRingCells, ns, c);   // -X
-    }
-    if (std::getenv("FL_LODDBG")) std::fprintf(stderr, "FARMESH: %zu triangulos, %zu vertices\n", gFar.idx.size() / 3, gFar.pos.size() / 3);
+    for (int i = 0; i < nx; ++i) { skirt(base + uint32_t(i), base + uint32_t(i + 1)); skirt(base + uint32_t(nz * vx + i), base + uint32_t(nz * vx + i + 1)); }
+    for (int j = 0; j < nz; ++j) { skirt(base + uint32_t(j * vx), base + uint32_t((j + 1) * vx)); skirt(base + uint32_t(j * vx + nx), base + uint32_t((j + 1) * vx + nx)); }
+    const float hx = 0.5f * std::fabs(J.x1 - J.x0), hz = 0.5f * std::fabs(J.z1 - J.z0), hy = 0.5f * (J.ymax - J.ymin) + c * 1.2f + 4.0f;
+    OUT().blocks.push_back({J.idx0, OUT().idx.size() - J.idx0, 0.5f * (J.x0 + J.x1), 0.5f * (J.ymin + J.ymax), 0.5f * (J.z0 + J.z1), std::sqrt(hx * hx + hz * hz + hy * hy)});
+    J.active = false;
     return true;
 }
+
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// v0.23.1: FAIXAS DE ESTRADA (geometria) nas distancias intermediarias (~190 m a 3,2 km): seguem o eixo vetorial real (macro::gI.seg), com altura
+// da superficie efetivamente desenhada (triangulos do anel) + pequena folga proporcional a celula, desenhadas com polygon offset (sem z-fighting).
+// A cor mistura a do terreno sob a faixa (sem pintura de estrada) com a cor da estrada: some aos poucos (1,8 -> 3,2 km) e a pintura dos vertices
+// (contraste proporcional a cobertura) assume alem disso; perto da janela (190-300 m) a faixa entra gradualmente. Coordenadas globais estaveis.
+struct RoadJob { bool active = false; size_t seg = 0; };
+thread_local RoadJob gRJ;
+
+// altura da malha distante (triangulos do anel; a mesma divisao em dois triangulos que addFarGrid usa)
+float farSurfaceH(float x, float z, float& cellOut) {
+    float R = kWorldHalf; int k = 0;
+    const float m = std::max(std::fabs(x), std::fabs(z));
+    while (k < kRings - 1 && m >= R * 2.0f) { R *= 2.0f; ++k; }
+    const float c = R / float(kRingN[k]); cellOut = c;
+    const float fx = x / c, fz = z / c;
+    const float ix = std::floor(fx), iz = std::floor(fz), u = fx - ix, v = fz - iz;
+    const float x0 = ix * c, z0 = iz * c;
+    const float ha = terrainH(x0, z0), hb = terrainH(x0 + c, z0), hd = terrainH(x0, z0 + c), he = terrainH(x0 + c, z0 + c);
+    return (u + v <= 1.0f) ? ha + (hb - ha) * u + (hd - ha) * v : he + (hd - he) * (1.0f - u) + (hb - he) * (1.0f - v);
+}
+
+bool buildRoadRibbons() {
+    RoadJob& J = gRJ;
+    if (!macro::gI.ok || std::getenv("FL_NOROADRIB")) return true;
+    const size_t nseg = macro::gI.seg.size();
+    for (; J.seg < nseg; ++J.seg) {
+        if ((J.seg & 15) == 15 && farTimeUp()) return false;
+        const macro::Seg& g = macro::gI.seg[J.seg];
+        const float px0 = float(macro::wrapD(double(g.x0) - cOx())), pz0 = g.z0 - float(cOz());
+        const float px1 = px0 + g.dx, pz1 = pz0 + g.dz;
+        const float m0 = std::fmax(std::fabs(px0), std::fabs(pz0)), m1 = std::fmax(std::fabs(px1), std::fabs(pz1));
+        const float len = std::sqrt(g.dx * g.dx + g.dz * g.dz);
+        if (len < 0.5f) continue;
+        if (std::fmin(m0, m1) > 3400.0f + len || std::fmax(m0, m1) < kWorldHalf - 8.0f - len) continue;   // fora da faixa de distancias (conservador)
+        const float mm = 0.5f * (m0 + m1);
+        const float step = std::fmin(70.0f, std::fmax(6.0f, mm / 25.0f));
+        const int n = std::max(1, int(std::ceil(len / step)));
+        const float ux = g.dx / len, uz = g.dz / len, nxp = -uz, nzp = ux;
+        uint32_t prev[2] = {0, 0}; bool havePrev = false;
+        for (int k = 0; k <= n; ++k) {
+            const float t = float(k) / float(n);
+            const float x = px0 + g.dx * t, z = pz0 + g.dz * t;
+            const float m = std::fmax(std::fabs(x), std::fabs(z));
+            if (m < kWorldHalf - 8.0f || m > 3400.0f) { havePrev = false; continue; }
+            float c; const float hs = farSurfaceH(x, z, c);
+            const float fadeIn = smooth(kWorldHalf - 8.0f, kWorldHalf + 100.0f, m), fadeOut = 1.0f - smooth(1800.0f, 3200.0f, m);
+            const float a = fadeIn * fadeOut;
+            const float hw = std::fmax(4.2f, m * 0.0011f);
+            const float lift = 0.12f + 0.012f * c + 0.0002f * m;
+            const double gx = cOx() + double(x), gz = cOz() + double(z);
+            // cor: terreno sem estrada x estrada (terra batida / pedra / areia / trilha na neve)
+            float tc[3]; gFarNoRoad = true; farColor(hs, 1.0f, farVar(x, z), tc, x, z, c); gFarNoRoad = false;
+            const macro::Local L = macro::sample(gx, gz);
+            const float sn = macro::snowOf(L, hs - cYoff(), gx, gz);
+            static const float kSt[3] = {0.36f, 0.35f, 0.33f}, kDt[3] = {0.22f, 0.16f, 0.10f}, kPk[3] = {0.44f, 0.50f, 0.60f}, kSd[3] = {0.52f, 0.44f, 0.30f};
+            float rc[3];
+            for (int q = 0; q < 3; ++q) {
+                rc[q] = lerp(kDt[q], kSt[q], g.stone);
+                if (sn > 0.5f) rc[q] = lerp(rc[q], kPk[q], g.stone > 0.5f ? 0.5f : 0.9f);
+                else if (L.dry > 0.6f && g.stone < 0.5f) rc[q] = kSd[q];
+            }
+            const float uvv = std::fmax(0.9f, farVar(x, z));
+            const uint32_t b = uint32_t(OUT().rpos.size() / 3);
+            for (int sd = 0; sd < 2; ++sd) {
+                const float sgn = sd == 0 ? 1.0f : -1.0f;
+                OUT().rpos.insert(OUT().rpos.end(), {x + nxp * hw * sgn, hs + lift, z + nzp * hw * sgn});
+                OUT().rnrm.insert(OUT().rnrm.end(), {0.0f, 1.0f, 0.0f});
+                for (int q = 0; q < 3; ++q) OUT().rcol.push_back(lerp(tc[q], rc[q] * uvv, a * 0.92f));
+            }
+            if (havePrev) OUT().ridx.insert(OUT().ridx.end(), {prev[0], prev[1], b, b, prev[1], b + 1});
+            prev[0] = b; prev[1] = b + 1; havePrev = true;
+        }
+    }
+    return true;
+}
+
+// v0.22.4: reentrante: cur = anel*4 + lado; devolve true ao terminar. v0.23.1: retomavel DENTRO do bloco (orcamento em gFarDeadline).
+bool buildFarMesh(int& cur, bool all) {
+    if (cur == 0 && !gFJ.active && !gRJ.active) { OUT().pos.clear(); OUT().nrm.clear(); OUT().col.clear(); OUT().idx.clear(); OUT().blocks.clear(); OUT().rpos.clear(); OUT().rnrm.clear(); OUT().rcol.clear(); OUT().ridx.clear(); gRJ = RoadJob(); }
+    const Uint64 saveDl = gFarDeadline;
+    if (all) gFarDeadline = 0;
+    bool finished = true;
+    for (; cur < kRings * 4; ++cur) {
+        if (!gFJ.active) {
+            if (!all && farTimeUp()) { finished = false; break; }
+            const int k = cur >> 2, side = cur & 3;
+            float R = kWorldHalf;
+            for (int q = 0; q < k; ++q) R *= 2.0f;
+            const int N = kRingN[k];
+            const float a = R, b = 2.0f * R, c = a / float(N);
+            const int nl = int(2.0f * b / c + 0.5f);   // 4N celulas no lado longo
+            const int ns = int(2.0f * a / c + 0.5f);   // 2N celulas no lado curto
+            if (side == 0) farGridBegin(-b,  a,  b,  b, nl, N, c);   // +Z
+            else if (side == 1) farGridBegin(-b, -b,  b, -a, nl, N, c);   // -Z
+            else if (side == 2) farGridBegin( a, -a,  b,  a, N, ns, c);   // +X
+            else farGridBegin(-b, -a, -a,  a, N, ns, c);   // -X
+        }
+        if (!farGridStep()) { finished = false; break; }
+    }
+    if (finished) { gRJ.active = true; if (!buildRoadRibbons()) finished = false; else gRJ.active = false; }
+    gFarDeadline = saveDl;
+    if (!finished) return false;
+    if (std::getenv("FL_LODDBG")) std::fprintf(stderr, "FARMESH: %zu triangulos, %zu vertices\n", OUT().idx.size() / 3, OUT().pos.size() / 3);
+    return true;
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// v0.23.2: TRABALHADOR ASSINCRONO da malha distante (clipmap de aneis + faixas de estrada). Uma thread persistente (criada sob demanda, nunca recriada)
+// recebe um contexto IMUTAVEL (origem, nivel do mar, copia da grade de alturas da janela) e devolve buffers proprios; a thread principal so
+// copia o contexto (160 KB) e, depois, move os vetores prontos (sem GL na thread auxiliar; o upload/desenho continua no contexto GL principal).
+// Identificadores de geracao + flag de cancelamento impedem que um resultado antigo seja aplicado a um mundo novo.
+struct FarAsync {
+    std::mutex m; std::condition_variable cv; std::thread th;
+    bool quit = false, haveJob = false, ready = false;
+    FarCtx ctx; std::shared_ptr<std::atomic<bool>> abort, curAbort;
+    unsigned counter = 0, jobGen = 0, readyGen = 0;
+    FarMesh out;
+    double lastMs = 0.0;
+};
+FarAsync gFA;
+void farWorker() {
+    for (;;) {
+        FarCtx ctx; std::shared_ptr<std::atomic<bool>> ab; unsigned gen;
+        {
+            std::unique_lock<std::mutex> l(gFA.m);
+            gFA.cv.wait(l, [] { return gFA.quit || gFA.haveJob; });
+            if (gFA.quit) return;
+            ctx = std::move(gFA.ctx); ab = gFA.abort; gen = gFA.jobGen; gFA.haveJob = false;
+        }
+        const Uint64 t0 = SDL_GetPerformanceCounter();
+        FarMesh out;
+        tCtx = &ctx; tOut = &out; tAbort = ab.get(); gFJ = FarJob(); gRJ = RoadJob(); gFarDeadline = 0;
+        int cur = 0;
+        const bool ok = buildFarMesh(cur, true);
+        tCtx = nullptr; tOut = nullptr; tAbort = nullptr; gFJ = FarJob(); gRJ = RoadJob();
+        std::lock_guard<std::mutex> l(gFA.m);
+        if (ok && !ab->load() && gen == gFA.jobGen) {
+            gFA.out = std::move(out); gFA.ready = true; gFA.readyGen = gen;
+            gFA.lastMs = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+        }
+    }
+}
+bool farAsyncEnabled() { static const bool on = !std::getenv("FL_NOASYNC"); return on; }
+// chamada na thread principal com os globais do mundo NOVO ja no lugar
+unsigned farAsyncStart() {
+    FarCtx c; c.ox = gOx; c.oz = gOz; c.yoff = gYoff; c.wincave = gWinCave; c.hgrid = gHeight;
+    std::lock_guard<std::mutex> l(gFA.m);
+    if (gFA.curAbort) gFA.curAbort->store(true);
+    gFA.ctx = std::move(c);
+    gFA.abort = std::make_shared<std::atomic<bool>>(false); gFA.curAbort = gFA.abort;
+    gFA.jobGen = ++gFA.counter; gFA.haveJob = true; gFA.ready = false;
+    if (!gFA.th.joinable()) gFA.th = std::thread(farWorker);
+    gFA.cv.notify_one();
+    return gFA.jobGen;
+}
+bool farAsyncPoll(unsigned gen, FarMesh& dst) {   // nunca bloqueia
+    std::unique_lock<std::mutex> l(gFA.m, std::try_to_lock);
+    if (!l.owns_lock() || !gFA.ready || gFA.readyGen != gen) return false;
+    dst = std::move(gFA.out); gFA.ready = false;
+    return true;
+}
+void farAsyncCancel() {
+    std::lock_guard<std::mutex> l(gFA.m);
+    if (gFA.curAbort) gFA.curAbort->store(true);
+    ++gFA.counter; gFA.jobGen = gFA.counter; gFA.haveJob = false; gFA.ready = false;
+}
+void farAsyncShutdown() {
+    {
+        std::lock_guard<std::mutex> l(gFA.m);
+        gFA.quit = true; if (gFA.curAbort) gFA.curAbort->store(true);
+    }
+    gFA.cv.notify_all();
+    if (gFA.th.joinable()) gFA.th.join();
+}
+struct FarAsyncGuard { ~FarAsyncGuard() { farAsyncShutdown(); } } gFarAsyncGuard;
 
 // full = false: so posicoes (silhueta chapada do nivel Baixo)
 void drawFarMesh(bool full) {
@@ -2358,6 +2661,14 @@ void drawFarMesh(bool full) {
     // v0.22.5: descarte por frustum de cada bloco (lado de anel); os blocos vizinhos que se tocam nao deixam frestas (saias)
     for (const FarBlock& b : gFar.blocks)
         if (!full || farBlockVisible(b.cx, b.cy, b.cz, b.r)) glDrawElements(GL_TRIANGLES, GLsizei(b.count), GL_UNSIGNED_INT, gFar.idx.data() + b.first);
+    if (full && !gFar.ridx.empty()) {   // v0.23.1: faixas de estrada (opacas; polygon offset contra z-fighting)
+        glVertexPointer(3, GL_FLOAT, 0, gFar.rpos.data());
+        glNormalPointer(GL_FLOAT, 0, gFar.rnrm.data());
+        glColorPointer(3, GL_FLOAT, 0, gFar.rcol.data());
+        glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-2.0f, -4.0f);
+        glDrawElements(GL_TRIANGLES, GLsizei(gFar.ridx.size()), GL_UNSIGNED_INT, gFar.ridx.data());
+        glDisable(GL_POLYGON_OFFSET_FILL);
+    }
     glDisableClientState(GL_VERTEX_ARRAY);
     glDisableClientState(GL_NORMAL_ARRAY);
     glDisableClientState(GL_COLOR_ARRAY);
@@ -2509,7 +2820,7 @@ bool buildHeightGrids(int& cur, bool all) {   // v0.22.4: reentrante (linhas)
         gHB.assign(size_t(kCN) * kCN, 0.0f);
     }
     while (cur < kCN) {
-        const int jEnd = all ? kCN : std::min(kCN, cur + 8);
+        const int jEnd = all ? kCN : std::min(kCN, cur + 1);
         for (int j = cur; j < jEnd; ++j) {
         for (int i = 0; i < kCN; ++i) {
             gHA[size_t(j) * kCN + i] = surfaceH(-kCAHalf + (float(i) + 0.5f) * kCACell, -kCAHalf + (float(j) + 0.5f) * kCACell);
@@ -2800,6 +3111,19 @@ struct Uniforms2 { GLint shOn, lR, lU, lF, lTan, lNF, shTexel, pl[3], pc[3]; } g
 GLuint gProg = 0, gProgVol = 0, gProgComp = 0;
 bool   gShaderOK = false, gVolOK = false;
 int    gTierNow = 0;   // v0.23.0: nivel de qualidade atual (o oceano de ondas so existe na Media/Alta)
+
+// v0.22.5-android: CENA EM FBO. No celular a cena 3D e desenhada numa textura (cor + profundidade) em resolucao reduzida
+// e depois esticada para a tela; HUD e menus continuam em resolucao cheia. Dois ganhos: menos pixels para os shaders PBR
+// e a luz volumetrica / sombras de contato leem a profundidade direto da textura (no GLES o glCopyTexSubImage2D da
+// profundidade virava glReadPixels pela CPU no gl4es, e travava o nivel Alto).
+GLuint gMainFbo = 0;   // framebuffer "da tela" para os passes que trocam de FBO (0 = janela)
+struct SceneFbo {
+    bool enabled = false, failed = false;
+    float scale = 1.0f;          // fracao da resolucao da janela
+    GLuint fbo = 0, color = 0, depth = 0;
+    int w = 0, h = 0;
+} gScene;
+inline bool sceneDepthOn() { return gMainFbo != 0 && gMainFbo == gScene.fbo; }
 
 const char* kVertSrc = R"GLSL(#version 120
 uniform vec3 uCamPos;
@@ -3473,7 +3797,16 @@ bool initVolumetric() {
     if (!loadFn(gx.FramebufferTexture2D, "glFramebufferTexture2DEXT")) ok &= loadFn(gx.FramebufferTexture2D, "glFramebufferTexture2D");
     if (!loadFn(gx.CheckFramebufferStatus, "glCheckFramebufferStatusEXT")) ok &= loadFn(gx.CheckFramebufferStatus, "glCheckFramebufferStatus");
     if (!ok) return false;
-    gProgVol  = buildProgram(kFullVertSrc, withShadow(kVolFragSrc).c_str());
+    {
+        std::string volSrc = withShadow(kVolFragSrc);
+#ifdef __ANDROID__
+        // v0.22.5-android: celular: 6 passos de ray-march na luz volumetrica (no PC sao 10; a reprojecao temporal esconde a diferenca)
+        const std::string k10 = "const int STEPS = 10;";
+        const size_t at = volSrc.find(k10);
+        if (at != std::string::npos) volSrc.replace(at, k10.size(), "const int STEPS = 6;");
+#endif
+        gProgVol = buildProgram(kFullVertSrc, volSrc.c_str());
+    }
     gProgComp = buildProgram(kFullVertSrc, kCompFragSrc);
     if (!gProgVol || !gProgComp) return false;
     {   // v0.22.2: ruido tileavel 128^2 (value noise em 3 escalas + branco) para nuvens e neblina
@@ -5940,7 +6273,7 @@ bool renderTorchShadow(const Env& env, const Camera& cam) {
     glMatrixMode(GL_PROJECTION); glPopMatrix();
     glMatrixMode(GL_MODELVIEW); glPopMatrix();
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    gx.BindFramebuffer(kFB, 0);
+    gx.BindFramebuffer(kFB, gMainFbo);
     glViewport(vp[0], vp[1], vp[2], vp[3]);
     gSh.on = true;
     return true;
@@ -6925,10 +7258,13 @@ void renderVolumetric(const Env& env, const Camera& cam, int w, int h) {
     ensureVolBuffers(w, h);
     constexpr GLenum kFB = 0x8D40, kColor0 = 0x8CE0, kComplete = 0x8CD5;
 
-    // 1) profundidade do quadro -> textura (copia na GPU)
+    // 1) profundidade do quadro -> textura (copia na GPU). v0.22.5-android: com a cena em FBO, usa a textura de profundidade dela
     gx.ActiveTexture(kTex0 + 3);
-    glBindTexture(GL_TEXTURE_2D, gVol.depth);
-    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+    if (sceneDepthOn()) glBindTexture(GL_TEXTURE_2D, gScene.depth);
+    else {
+        glBindTexture(GL_TEXTURE_2D, gVol.depth);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+    }
     gx.ActiveTexture(kTex0 + 1); glBindTexture(GL_TEXTURE_2D, gCeilTex[0]);
     gx.ActiveTexture(kTex0 + 2); glBindTexture(GL_TEXTURE_2D, gCeilTex[1]);
     gx.ActiveTexture(kTex0 + 4); glBindTexture(GL_TEXTURE_2D, gVol.tex[1 - gVol.cur]);   // historico
@@ -6943,7 +7279,7 @@ void renderVolumetric(const Env& env, const Camera& cam, int w, int h) {
     gx.BindFramebuffer(kFB, gVol.fbo);
     gx.FramebufferTexture2D(kFB, kColor0, GL_TEXTURE_2D, gVol.tex[gVol.cur], 0);
     if (gx.CheckFramebufferStatus(kFB) != kComplete) {   // sem FBO utilizavel: desliga o recurso
-        gx.BindFramebuffer(kFB, 0);
+        gx.BindFramebuffer(kFB, gMainFbo);
         gVolOK = false;
         glEnable(GL_DEPTH_TEST);
         return;
@@ -6992,7 +7328,7 @@ void renderVolumetric(const Env& env, const Camera& cam, int w, int h) {
     gx.Uniform3f(U("uPRight"), gPrevCam.right[0], gPrevCam.right[1], gPrevCam.right[2]);
     gx.Uniform3f(U("uPUp"), gPrevCam.up[0], gPrevCam.up[1], gPrevCam.up[2]);
     drawFullscreenQuad();
-    gx.BindFramebuffer(kFB, 0);
+    gx.BindFramebuffer(kFB, gMainFbo);
     glViewport(0, 0, w, h);
 
     // 3) soma ao quadro (bilinear sobe de meia para resolucao cheia)
@@ -7019,8 +7355,14 @@ void renderContactShadows(const Env& env, const Camera& cam, int w, int h) {
     if (!gProgSss || env.flashLevel < 0.05f) return;
     ensureVolBuffers(w, h);
     gx.ActiveTexture(kTex0 + 3);
-    glBindTexture(GL_TEXTURE_2D, gVol.depth);
-    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+    const bool sceneDepth = sceneDepthOn();   // v0.22.5-android
+    if (sceneDepth) {
+        gx.FramebufferTexture2D(0x8D40, 0x8D00 /*DEPTH_ATTACHMENT*/, GL_TEXTURE_2D, 0, 0);
+        glBindTexture(GL_TEXTURE_2D, gScene.depth);
+    } else {
+        glBindTexture(GL_TEXTURE_2D, gVol.depth);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+    }
     const float rel[3] = {gFlashWorld[0] - cam.pos[0], gFlashWorld[1] - cam.pos[1], gFlashWorld[2] - cam.pos[2]};
     const float te[3] = {rel[0] * cam.right[0] + rel[1] * cam.right[1] + rel[2] * cam.right[2],
                          rel[0] * cam.up[0] + rel[1] * cam.up[1] + rel[2] * cam.up[2],
@@ -7038,8 +7380,96 @@ void renderContactShadows(const Env& env, const Camera& cam, int w, int h) {
     drawFullscreenQuad();
     glDisable(GL_BLEND);
     gx.UseProgram(0);
+    gx.ActiveTexture(kTex0 + 3); glBindTexture(GL_TEXTURE_2D, 0);
+    if (sceneDepth) gx.FramebufferTexture2D(0x8D40, 0x8D00, GL_TEXTURE_2D, gScene.depth, 0);
     gx.ActiveTexture(kTex0 + 0);
     glEnable(GL_DEPTH_TEST);
+}
+
+// v0.22.5-android: cena em FBO (veja gScene). sceneBegin devolve false se a cena vai direto para a janela.
+bool sceneBegin(int W, int H, int& rw, int& rh) {
+    rw = W; rh = H;
+    if (!gScene.enabled || gScene.failed || !gx.BindFramebuffer || !gx.GenFramebuffers) return false;
+    const int sw = std::max(64, int(float(W) * gScene.scale + 0.5f)), sh = std::max(64, int(float(H) * gScene.scale + 0.5f));
+    if (!gScene.fbo || sw != gScene.w || sh != gScene.h) {
+        if (!gScene.fbo) { gx.GenFramebuffers(1, &gScene.fbo); glGenTextures(1, &gScene.color); glGenTextures(1, &gScene.depth); }
+        gScene.w = sw; gScene.h = sh;
+        auto setup = [](GLuint t, GLint filter) {
+            glBindTexture(GL_TEXTURE_2D, t);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
+        };
+        gx.ActiveTexture(kTex0);
+        setup(gScene.color, GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, sw, sh, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        setup(gScene.depth, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, sw, sh, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        gx.BindFramebuffer(0x8D40, gScene.fbo);
+        gx.FramebufferTexture2D(0x8D40, 0x8CE0 /*COLOR0*/, GL_TEXTURE_2D, gScene.color, 0);
+        gx.FramebufferTexture2D(0x8D40, 0x8D00 /*DEPTH*/, GL_TEXTURE_2D, gScene.depth, 0);
+        const bool ok = gx.CheckFramebufferStatus(0x8D40) == 0x8CD5;
+        gx.BindFramebuffer(0x8D40, 0);
+        if (!ok) {
+            // sem textura de profundidade no FBO: cena direto na janela e SEM os passes que copiavam a profundidade (eram o gargalo)
+            gScene.failed = true;
+            gVolOK = false;
+            std::fprintf(stderr, "cena em FBO indisponivel (%dx%d): luz volumetrica e sombras de contato desligadas\n", sw, sh);
+            return false;
+        }
+        std::printf("cena em FBO: %dx%d (%.0f%% de %dx%d)\n", sw, sh, double(gScene.scale) * 100.0, W, H);
+    }
+    gx.BindFramebuffer(0x8D40, gScene.fbo);
+    gMainFbo = gScene.fbo;
+    glViewport(0, 0, sw, sh);
+    rw = sw; rh = sh;
+    return true;
+}
+
+// Estica a cena para a janela (bilinear). Depois disso HUD e menus desenham por cima, em resolucao cheia.
+void sceneEnd(int W, int H) {
+    if (!gMainFbo) return;
+    gMainFbo = 0;
+    gx.BindFramebuffer(0x8D40, 0);
+    glViewport(0, 0, W, H);
+    gx.UseProgram(0);
+    for (int u = 3; u >= 1; --u) { gx.ActiveTexture(kTex0 + u); glDisable(GL_TEXTURE_2D); }
+    gx.ActiveTexture(kTex0);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0.0, 1.0, 0.0, 1.0, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);  glLoadIdentity();
+    glDisable(GL_DEPTH_TEST); glDisable(GL_LIGHTING); glDisable(GL_FOG); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glDisable(GL_ALPHA_TEST);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, gScene.color);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0.0f, 0.0f); glVertex2f(0.0f, 0.0f);
+    glTexCoord2f(1.0f, 0.0f); glVertex2f(1.0f, 0.0f);
+    glTexCoord2f(1.0f, 1.0f); glVertex2f(1.0f, 1.0f);
+    glTexCoord2f(0.0f, 1.0f); glVertex2f(0.0f, 1.0f);
+    glEnd();
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDisable(GL_TEXTURE_2D);
+    glEnable(GL_DEPTH_TEST);
+}
+
+// Escala da cena (F2 / botao RES): salva em <pasta do save>/res3d.txt
+constexpr float kSceneScales[] = {0.5f, 0.6f, 0.7f, 0.85f, 1.0f};
+std::string deltaPath();
+void sceneScaleSave() {
+    if (FILE* f = std::fopen((deltaPath() + "/res3d.txt").c_str(), "w")) { std::fprintf(f, "%.2f\n", double(gScene.scale)); std::fclose(f); }
+}
+void sceneScaleInit(int W, int H) {
+    float s = 0.0f;
+    if (FILE* f = std::fopen((deltaPath() + "/res3d.txt").c_str(), "r")) { if (std::fscanf(f, "%f", &s) != 1) s = 0.0f; std::fclose(f); }
+    if (s < 0.3f || s > 1.0f) {   // padrao: o lado menor da cena fica perto de 720 px
+        const float want = 720.0f / float(std::max(1, std::min(W, H)));
+        s = kSceneScales[0];
+        for (float k : kSceneScales) if (k <= want + 0.01f) s = k;
+    }
+    gScene.scale = s;
 }
 
 // Quadro: floresta + caverna no mesmo mundo. Decisao por frustum culling:
@@ -7303,6 +7733,10 @@ void drawHudMsg(int w, int h, const char* msg, float alpha, float yf = 0.06f) {
     glDisable(GL_BLEND);
     glEnable(GL_DEPTH_TEST);
 }
+
+#ifdef FLORESTA_TOUCH
+#include "touch.h"   // v0.22.5-android: joystick e botoes na tela (usa emitText/textWidth/menuLayout acima)
+#endif
 
 
 // ----------------------------------------------------- v0.21.0: painel do personagem e do grupo (tecla E)
@@ -7908,7 +8342,10 @@ void drawStatsPanel(chr::Preview& pv, int w, int h, const chr::Character& pc, fl
 // Face do personagem no canto inferior direito durante o jogo: placa com o nome, retrato e barra de vida.
 void drawFaceHud(chr::Preview& pv, int w, int h, const chr::Character& pc, float plHp) {
     const float S = 0.19f * float(h), mg = 0.022f * float(h);
-    const IR face = {float(w) - mg - S, float(h) - mg - S - S * 0.12f, float(w) - mg, float(h) - mg - S * 0.12f};
+    IR face = {float(w) - mg - S, float(h) - mg - S - S * 0.12f, float(w) - mg, float(h) - mg - S * 0.12f};
+#ifdef FLORESTA_TOUCH
+    if (tch::enabled()) { const float y0 = mg + S * 0.30f; face.y0 = y0; face.y1 = y0 + S; }   // v0.22.5-android: rosto no alto (embaixo ficam os botoes)
+#endif
     const IR bar = {face.x0, face.y1 + S * 0.03f, face.x1, face.y1 + S * 0.12f};
     const IR name = {face.x0, face.y0 - S * 0.27f, face.x1, face.y0 - S * 0.03f};
     ortho2d(w, h);
@@ -8891,6 +9328,14 @@ std::vector<char> gTorchTaken;   // v0.22.3: tocha da sala das sombras ja pega, 
 // v0.22.5: DELTA SAVING: o mundo e funcao pura da posicao (nada dele e gravado); so as ALTERACOES do jogador vao para o disco (lista de cavernas cuja tocha ja foi pega).
 // Arquivo ~/.local/share/floresta-mvp/delta.bin: "FDL1", n, n x uint32. Regenerar qualquer regiao distante reaplica so esse delta.
 std::string deltaPath() {
+#ifdef __ANDROID__
+    // v0.22.5-android: pasta interna do app (/data/data/<pacote>/files/...); some junto quando o app e desinstalado
+    if (char* p = SDL_GetPrefPath("floresta", "floresta-mvp")) {
+        std::string d(p); SDL_free(p);
+        while (d.size() > 1 && d.back() == '/') d.pop_back();
+        return d;
+    }
+#endif
     const char* xdg = std::getenv("XDG_DATA_HOME"); const char* home = std::getenv("HOME");
 #ifdef _WIN32
     const char* appd = std::getenv("APPDATA");   // Windows: %APPDATA%\floresta-mvp
@@ -8960,6 +9405,8 @@ struct Stage {
     BCState bc;
     double ms = 0.0;   // tempo total gasto (log)
     double worst = 0.0;
+    int farState = 0;       // v0.23.2: 0 = nao pedida, 1 = em andamento no trabalhador, 2 = pronta
+    unsigned farGen = 0;
 } gStage;
 constexpr int kPhases = 16;   // etapas 0..15; ph == kPhases: pronto
 const char* const kPhaseName[kPhases] = {"caverna", "terreno", "chao", "montanhas", "alturas", "malha-caverna", "tochas", "floresta", "arbustos", "grama", "bots", "luz-estatica",
@@ -8972,7 +9419,9 @@ void phaseStep(Stage& st, bool big) {
         case 0: genCaveLayout(gWinCave >= 0 ? macrodata::kCave[gWinCave].seed : st.seed, gWinCave >= 0); break;
         case 1: if (!generateTerrain(st.cur, big)) return; st.cur = 0; break;
         case 2: if (!buildGround(st.bg, big)) return; st.bg = BGState(); break;
-        case 3: gFarMode = kTerrainMode; gFarSeed = st.seed; if (!buildFarMesh(st.cur, big)) return; st.cur = 0; break;
+        case 3: gFarMode = kTerrainMode; gFarSeed = st.seed;
+            if (!big && farAsyncEnabled()) { st.farGen = farAsyncStart(); st.farState = 1; break; }   // v0.23.2: a malha distante e gerada em outra thread
+            if (!buildFarMesh(st.cur, big)) return; st.cur = 0; break;
         case 4: if (!buildHeightGrids(st.cur, big)) return; st.cur = 0; break;
         case 5: if (!buildCave(st.bc, big)) return; st.bc = BCState(); break;
         case 6:
@@ -9003,6 +9452,7 @@ void generateWorld(unsigned seed, int treeMode, float hour) {
     gInCave = false;
     impostorsReset();   // a thread de streaming para de ler as arvores antigas
     Stage st; st.seed = seed; st.trees = treeMode; st.hour = hour;
+    gFJ = FarJob(); gRJ = RoadJob(); farAsyncCancel();
     const bool oldDefer = gDeferGL;
     gDeferGL = false;
     {
@@ -9016,9 +9466,11 @@ void stageBegin(double nox, double noz, int ncave, unsigned seed, int trees, flo
     if (!gSet) gSet = new WorldSet();
     *gSet = WorldSet();
     gStage = Stage();
+    gFJ = FarJob(); gRJ = RoadJob();   // v0.23.1: um job de malha distante interrompido (etapa cancelada) nao pode vazar para a etapa nova
     gStage.active = true; gStage.nox = nox; gStage.noz = noz; gStage.ncave = ncave; gStage.seed = seed; gStage.trees = trees; gStage.hour = hour;
 }
 void stageCancel() {
+    farAsyncCancel();   // v0.23.2: resultado da thread auxiliar de uma etapa cancelada nunca e aplicado
     if (!gSet || !gStage.active) { gStage.active = false; return; }
     // o que estava pela metade fica no conjunto: libera as listas GL dele
     for (const GroundBatch& g : gSet->s_gGround) glDeleteLists(g.list, 1);
@@ -9031,7 +9483,7 @@ void stageCancel() {
 // Roda etapas por ate budgetMs (pelo menos uma). Retorna true quando o mundo novo esta completo.
 bool stageSlice(double budgetMs) {
     if (!gStage.active) return false;
-    if (gStage.ph >= kPhases) return true;
+    if (gStage.ph >= kPhases && gStage.farState != 1) return true;
     const Uint64 t0 = SDL_GetPerformanceCounter();
     const double f = 1000.0 / double(SDL_GetPerformanceFrequency());
     std::lock_guard<std::mutex> wl(gWorldMx);
@@ -9039,19 +9491,32 @@ bool stageSlice(double budgetMs) {
     gDeferGL = true;
     if (!gStage.init) { gOx = gStage.nox; gOz = gStage.noz; gWinCave = gStage.ncave; gStage.init = true; }
     double el = 0.0;
-    do {
+    if (gStage.ph < kPhases) do {
         const Uint64 a = SDL_GetPerformanceCounter();
         const int ph = gStage.ph;
+        gFarDeadline = t0 + Uint64(budgetMs / f);   // v0.23.1: a malha distante respeita o orcamento por dentro dos loops
         phaseStep(gStage, false);
+        gFarDeadline = 0;
         const double d = double(SDL_GetPerformanceCounter() - a) * f;
         if (std::getenv("FL_PHASELOG")) std::fprintf(stderr, "fase %d (%s): %.1f ms\n", ph, kPhaseName[ph], d);
         gStage.worst = std::max(gStage.worst, d);
         el = double(SDL_GetPerformanceCounter() - t0) * f;
     } while (gStage.ph < kPhases && el < budgetMs);
+    if (gStage.farState == 1 && farAsyncPoll(gStage.farGen, gFar)) {   // malha distante pronta (gerada em outra thread): so move os vetores
+        gStage.farState = 2;
+        if (std::getenv("FL_FARCMP")) {   // diagnostico: o resultado assincrono deve ser IDENTICO ao da geracao sincrona (mesmos globais do mundo novo)
+            FarMesh ref; tOut = &ref; gFJ = FarJob(); gRJ = RoadJob(); const Uint64 sd = gFarDeadline; gFarDeadline = 0;
+            int cur = 0; buildFarMesh(cur, true);
+            tOut = nullptr; gFarDeadline = sd; gFJ = FarJob(); gRJ = RoadJob();
+            const bool same = ref.pos == gFar.pos && ref.nrm == gFar.nrm && ref.col == gFar.col && ref.idx == gFar.idx && ref.rpos == gFar.rpos && ref.rcol == gFar.rcol && ref.ridx == gFar.ridx && ref.blocks.size() == gFar.blocks.size();
+            std::fprintf(stderr, "FARCMP: %s (%zu vertices, %zu indices, %zu road verts)\n", same ? "IDENTICO" : "DIFERENTE", gFar.pos.size() / 3, gFar.idx.size(), gFar.rpos.size() / 3);
+        }
+        if (std::getenv("FL_LODDBG")) std::fprintf(stderr, "FARMESH(async %.0f ms na thread): %zu triangulos\n", gFA.lastMs, gFar.idx.size() / 3);
+    }
     gDeferGL = false;
     gSet->swapAll();
-    gStage.ms += el;
-    return gStage.ph >= kPhases;
+    gStage.ms += double(SDL_GetPerformanceCounter() - t0) * f;
+    return gStage.ph >= kPhases && gStage.farState != 1;
 }
 // Poe o mundo novo no ar: apos esta chamada os globais sao o mundo NOVO e gSet guarda o ANTIGO (o chamador le gSet->s_gBots/gOx/... e depois chama stageFinish).
 void stageSwapIn() {
@@ -9080,6 +9545,7 @@ void stageFinish() {
 }
 
 std::string gTitleBase;
+float gFpsNow = 0.0f;      // v0.22.5-android: ultimo FPS medido (medidor na tela do celular)
 bool gShowFps = false;      // v0.22.0: --fps mostra FPS no titulo e no terminal; --bench=N mede N segundos e sai
 float gBenchSec = 0.0f;
 void announce(SDL_Window* win, float targetHour, int tier, bool autoQ) {
@@ -9098,6 +9564,8 @@ void announce(SDL_Window* win, float targetHour, int tier, bool autoQ) {
 
 int main(int argc, char** argv) {
     bool startFullscreen = false, autoQ = true, useTextures = true, startOnSurface = false;
+    bool touchOn = false;   // v0.22.5-android
+    (void)touchOn;
     int tier = kTierHigh;
     double gotoX = -1.0, gotoZ = -1.0;   // v0.22.3: --goto=X_km,Z_km: largada na floresta (janela livre) nesse ponto do mapa (teste)
     int startCave = 0;                    // --cave=N: caverna fixa N como largada
@@ -9114,17 +9582,28 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--no-textures"))    useTextures = false;
         else if (!std::strcmp(argv[i], "--no-compress"))    gTexGL.setCompress(false);
         else if (!std::strcmp(argv[i], "--no-cave"))        startOnSurface = true;   // largada na floresta (a caverna continua existindo)
+#ifdef FLORESTA_TOUCH
+        else if (!std::strcmp(argv[i], "--touch"))          touchOn = true;          // controles de toque tambem no desktop (tela sensivel ao toque)
+#endif
     }
+#ifdef __ANDROID__
+    touchOn = true;
+    startFullscreen = true;
+#endif
+#ifdef FLORESTA_TOUCH
+    tch::init(touchOn);
+#endif
 
+    flRedirectStdio();   // v0.22.5-android: printf/fprintf vao para o log do Android (logcat, tag Floresta)
+    flStage("inicio");
+    flAndroidHints();
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+        flFatal("SDL_Init");
         return 1;
     }
     sfx::init();   // v0.21.2: sons da interface (sem dispositivo de audio = mudo)
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    flGLAttributes();   // v0.22.5-android: GL 2.1 no desktop, GLES 2.0 (+ gl4es) no Android
 
     Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
     if (startFullscreen) flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
@@ -9132,24 +9611,40 @@ int main(int argc, char** argv) {
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, flags);
     if (!win) {
         std::fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
+        flFatal("SDL_CreateWindow");
         SDL_Quit();
         return 1;
     }
     SDL_GLContext ctx = SDL_GL_CreateContext(win);
     if (!ctx) {
         std::fprintf(stderr, "SDL_GL_CreateContext: %s\n", SDL_GetError());
+        flFatal("SDL_GL_CreateContext");
         SDL_DestroyWindow(win);
         SDL_Quit();
         return 1;
     }
+    flStage("janela e contexto GL criados");
     SDL_GL_SetSwapInterval(1);
+    flAndroidInitGL();   // v0.22.5-android: liga o gl4es ao contexto GLES recem-criado (no desktop nao faz nada)
+    flStage("gl4es iniciado");
 
     setupGL();
+    flStage("setupGL ok");
+#ifdef __ANDROID__
+    {   // v0.22.5-android: cena em FBO com resolucao reduzida + medidor de FPS na tela
+        int dw = 1, dh = 1; SDL_GL_GetDrawableSize(win, &dw, &dh);
+        gScene.enabled = true;
+        sceneScaleInit(dw, dh);
+        gShowFps = true;
+        gCloudSteps = 5.0f;   // nuvens volumetricas: 5 passos no celular (8 no PC)
+    }
+#endif
     gLmRGBA.assign(size_t(kLM) * kLM * 4, 255);  // o mundo e gerado depois, pelo menu
     createLightmapTexture();
     createCeilTextures();
 
     gShaderOK = initShaders();
+    flStage(gShaderOK ? "shaders ok" : "shaders indisponiveis (pipeline fixo)");
     if (gShaderOK) {   // v0.22.2: impostors (programa proprio) + atlas pintado
         gProgImp = buildProgram(kImpVertSrc, kImpFragSrc);
         initRain();
@@ -9218,6 +9713,7 @@ int main(int argc, char** argv) {
 
     bool running = true;
     int mapMx = 0, mapMy = 0;     // v0.22.3: mouse sobre o mapa-mundo (coordenadas da janela)
+    int mapDragPx = 0;            // v0.22.5-android: quanto o dedo ja arrastou o mapa (toque curto = viagem rapida)
     int ignoreMouse = 0;         // quadros de movimento do mouse a ignorar apos mudar de modo
     float qAccum = 0.0f, grace = 1.5f;  // controle de FPS (qualidade automatica)
     int qFrames = 0;
@@ -9681,7 +10177,16 @@ int main(int argc, char** argv) {
         gTex.update(double(dt));   // relogio das texturas (anim. 10 Hz / liquidos)
 
         SDL_Event e;
+#ifdef FLORESTA_TOUCH
+        tch::setContext(win, screen == kScrPlay ? (!menuOpen ? tch::kCPlay : panel == 3 ? tch::kCInv : panel == 4 ? tch::kCMap : tch::kCPause)
+                             : screen == kScrWorld ? tch::kCWorld : screen == kScrChar ? tch::kCChar : tch::kCTitle,
+                        hasTorch, slot);
+#endif
         while (SDL_PollEvent(&e)) {
+#ifdef FLORESTA_TOUCH
+            if (tch::handle(e, win)) continue;   // dedos viram teclas/mouse (eventos novos na fila)
+            if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_AC_BACK) e.key.keysym.sym = SDLK_ESCAPE;   // botao VOLTAR do Android
+#endif
             if (e.type == SDL_QUIT) {
                 running = false;
             } else if (e.type == SDL_KEYDOWN) {
@@ -9752,6 +10257,16 @@ int main(int argc, char** argv) {
                         else if (screen == kScrPlay && panel == 1) setPause(false);
                         else if (screen == kScrPlay && panel == 3) tabAction(0);
                         break;
+                    case SDLK_F2:   // v0.22.5-android: resolucao da cena 3D (so quando a cena vai para o FBO)
+                        if (gScene.enabled && !gScene.failed) {
+                            const int n = int(sizeof kSceneScales / sizeof kSceneScales[0]);
+                            int i = 0; while (i < n && kSceneScales[i] < gScene.scale - 0.01f) ++i;
+                            gScene.scale = kSceneScales[(i + 1) % n];
+                            sceneScaleSave();
+                            static char msg[48]; std::snprintf(msg, sizeof msg, "RESOLUCAO 3D: %d%%", int(gScene.scale * 100.0f + 0.5f));
+                            hudText = msg; hudT = 2.0f;
+                        } else { hudText = gScene.failed ? "RESOLUCAO 3D: INDISPONIVEL NESTE APARELHO" : "RESOLUCAO 3D: SO NO ANDROID"; hudT = 2.0f; }
+                        break;
                     case SDLK_r:   // R: gira o item no inventario (no arraste, ou o item sob o mouse); no jogo recarrega a arma
                         if (kWeapons && screen == kScrPlay && !menuOpen && !thirdPerson) gGun.reload();
                         if (screen == kScrPlay && menuOpen && panel == 3) {
@@ -9787,7 +10302,11 @@ int main(int argc, char** argv) {
                         break;
                     default: break;
                 }
-            } else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT && screen == kScrPlay && menuOpen && panel == 4) {   // v0.22.3: viagem rapida pelo mapa
+            } else if ((e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) && e.button.button == SDL_BUTTON_LEFT && screen == kScrPlay && menuOpen && panel == 4) {   // v0.22.3: viagem rapida pelo mapa
+                // v0.22.5-android: com o dedo, arrastar move o mapa e so um toque curto (soltou sem arrastar) viaja
+                const bool touchM = e.button.which == SDL_TOUCH_MOUSEID;
+                if (touchM && e.type == SDL_MOUSEBUTTONDOWN) { mapDragPx = 0; continue; }
+                if (e.type == SDL_MOUSEBUTTONUP && (!touchM || mapDragPx > 18)) continue;
                 int ww = 1, wh = 1;
                 SDL_GetWindowSize(win, &ww, &wh);
                 const MapRect R = mapRect(ww, wh);
@@ -9838,7 +10357,9 @@ int main(int argc, char** argv) {
                 mapZoomBy(wy > 0.0f ? 1.4 : (wy < 0.0f ? 1.0 / 1.4 : 1.0), float(mapMx), float(mapMy), ww, wh);
             } else if (e.type == SDL_MOUSEMOTION) {
                 if (screen == kScrPlay && menuOpen && panel == 4) {
-                    if (e.motion.state & SDL_BUTTON_RMASK) {   // v0.22.5: arrastar com o botao direito
+                    const bool touchDrag = e.motion.which == SDL_TOUCH_MOUSEID && (e.motion.state & SDL_BUTTON_LMASK);   // v0.22.5-android: arrastar com o dedo
+                    if (touchDrag) mapDragPx += std::abs(e.motion.xrel) + std::abs(e.motion.yrel);
+                    if ((e.motion.state & SDL_BUTTON_RMASK) || touchDrag) {   // v0.22.5: arrastar com o botao direito
                         int ww = 1, wh = 1;
                         SDL_GetWindowSize(win, &ww, &wh);
                         const MapRect R = mapRect(ww, wh);
@@ -9896,9 +10417,17 @@ int main(int argc, char** argv) {
             }
 
             // Movimento (bloqueado na pausa): colisao com troncos + limite de inclinacao
+#ifdef FLORESTA_TOUCH
+            int tww = 1, twh = 1; SDL_GetWindowSize(win, &tww, &twh);
+            const Uint8* ks = tch::keyState(float(tww), float(twh));   // teclado + botoes segurados (agachar, correr, pular no voo)
+#else
             const Uint8* ks = SDL_GetKeyboardState(nullptr);
+#endif
             float fwd  = float(ks[SDL_SCANCODE_W]) - float(ks[SDL_SCANCODE_S]);
             float side = float(ks[SDL_SCANCODE_D]) - float(ks[SDL_SCANCODE_A]);
+#ifdef FLORESTA_TOUCH
+            if (tch::moving()) { bool run; tch::stick(fwd, side, run, float(tww), float(twh)); }   // joystick analogico
+#endif
             gPlayerGait.crouchWant = (!menuOpen && ks[SDL_SCANCODE_LCTRL]) ? 1.0f : 0.0f;   // v0.21.5: CTRL agacha (segurar)
             const bool sprint = !menuOpen && (ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT]) && gPlayerGait.crouchWant < 0.5f && gReachT < 0.0f;   // v0.21.6: SHIFT corre (segurar)
             gSprintK += ((sprint ? 1.0f : 0.0f) - gSprintK) * std::fmin(1.0f, 6.0f * dt);
@@ -9918,7 +10447,7 @@ int main(int argc, char** argv) {
                 if (!modNoclip) { resolveCollisions(cx, cz); collideCaveWorld(cx, cz, gPlayerR, pl.y, headH); }
                 px = cx; pz = cz;
             } else if (len > 0.0f && !menuOpen) {
-                fwd /= len; side /= len;
+                if (len > 1.0f) { fwd /= len; side /= len; }   // v0.22.5-android: so normaliza a diagonal (o joystick de toque e analogico)
                 const float yr = yaw * kDeg2Rad;
                 const float fx = -std::sin(yr), fz = -std::cos(yr);
                 const float rx =  std::cos(yr), rz = -std::sin(yr);
@@ -10038,7 +10567,16 @@ int main(int argc, char** argv) {
                 if (!gStage.active && tgt != -2) stageBegin(macro::wrapX(tox), toz, tgt, wSeed, wTrees, hour);
             }
             if (gStage.active && worldReady && !menuOpen) {
-                if (stageSlice(7.0) && !gInCave) commitStage();
+                {   // v0.23.1: orcamento adaptativo da construcao do mundo: usa a folga do quadro (alvo ~16 ms: 3..10 ms); com o jogador longe do centro da janela (carga urgente) no minimo 6 ms
+                    static double lastSliceMs = 0.0;
+                    const double frameMs = double(dt) * 1000.0;
+                    double budget = std::fmax(3.0, std::fmin(10.0, 15.5 - std::fmax(0.0, frameMs - lastSliceMs)));
+                    if (std::hypot(px, pz) > 90.0f) budget = std::fmax(budget, 6.0);
+                    const Uint64 s0 = SDL_GetPerformanceCounter();
+                    const bool fin = stageSlice(budget);
+                    lastSliceMs = double(SDL_GetPerformanceCounter() - s0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+                    if (fin && !gInCave) commitStage();
+                }
             }
 
             if (gShowFps) {   // v0.22.0: medidor de FPS (media por segundo; no bench: media, minimo e 1% pior)
@@ -10046,6 +10584,7 @@ int main(int argc, char** argv) {
                 if (!menuOpen) { acc += dt; tot += dt; ++fr; all.push_back(dt); }
                 if (acc >= 1.0f) {
                     char t[300]; std::snprintf(t, sizeof t, "%s  [FPS %.0f | %.1f ms | %s]", gTitleBase.c_str(), double(fr) / double(acc), double(acc) * 1000.0 / double(fr), kTierName[tier]);
+                    gFpsNow = float(fr) / float(acc);   // v0.22.5-android: mostrado na tela (no celular nao ha barra de titulo)
                     SDL_SetWindowTitle(win, t);
                     std::printf("FPS %.1f (%.1f ms) qualidade=%s\n", double(fr) / double(acc), double(acc) * 1000.0 / double(fr), kTierName[tier]); std::fflush(stdout);
                     acc = 0.0f; fr = 0;
@@ -10315,9 +10854,12 @@ int main(int argc, char** argv) {
             }
 
             gTierNow = tier;
-            setProjection(w, h);
-            renderFrame(env, cam, camMode == 2 ? yaw + 180.0f : yaw, camMode == 2 ? -pitch : pitch, tier, w, h);   // v0.21.7: a camera de frente olha para o lado oposto   // floresta + caverna no mesmo quadro (frustum culling decide o que desenhar)
-            if (kWeapons) wpn::draw(gTex, gTexGL, gGun, w, h, (env.ambient[0] + env.ambient[1] + env.ambient[2]) / 3.0f, !thirdPerson);
+            int rw = w, rh = h;
+            sceneBegin(w, h, rw, rh);   // v0.22.5-android: no celular a cena vai para um FBO em resolucao reduzida (no desktop nao faz nada)
+            setProjection(rw, rh);
+            renderFrame(env, cam, camMode == 2 ? yaw + 180.0f : yaw, camMode == 2 ? -pitch : pitch, tier, rw, rh);   // v0.21.7: a camera de frente olha para o lado oposto   // floresta + caverna no mesmo quadro (frustum culling decide o que desenhar)
+            if (kWeapons) wpn::draw(gTex, gTexGL, gGun, rw, rh, (env.ambient[0] + env.ambient[1] + env.ambient[2]) / 3.0f, !thirdPerson);
+            sceneEnd(w, h);
             aimBot = menuOpen ? -1 : aimedBot(eyeW[0], eyeW[1], eyeW[2], yaw, pitch);
             if (aimBot >= 0 && !torchNear && !gBrazNear && !menuOpen) {
                 char t[48];
@@ -10368,7 +10910,19 @@ int main(int argc, char** argv) {
                 drawMenu(w, h, title, n, menuSel, lab, hint);
             }
         }
+#ifdef FLORESTA_TOUCH
+        if (tch::enabled()) {   // v0.22.5-android
+            static char info[64] = "";
+            if (screen == kScrPlay && gShowFps && gFpsNow > 0.0f) {
+                if (gScene.enabled && !gScene.failed) std::snprintf(info, sizeof info, "%.0f FPS  %s  RES %d%%", double(gFpsNow), kTierUpper[tier], int(gScene.scale * 100.0f + 0.5f));
+                else std::snprintf(info, sizeof info, "%.0f FPS  %s", double(gFpsNow), kTierUpper[tier]);
+            } else info[0] = 0;
+            tch::setInfo(info);
+            int tww = 1, twh = 1; SDL_GetWindowSize(win, &tww, &twh); tch::draw(w, h, tww, twh);
+        }
+#endif
         SDL_GL_SwapWindow(win);
+        { static bool firstFrame = true; if (firstFrame) { firstFrame = false; flStage("primeiro quadro do laco principal"); } }
     }
 
     std::printf("VRAM das texturas: %zu KB (com mipmaps)\n", gTexGL.vramBytes() / 1024);

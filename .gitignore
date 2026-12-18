@@ -1,0 +1,11 @@
+android/app/jni/SDL/
+android/app/jni/gl4es/
+android/app/src/main/java/org/libsdl/
+android/app/build/
+android/app/.cxx/
+android/build/
+android/.gradle/
+android/local.properties
+*.iml
+.idea/
+floresta-mvp-*/build/

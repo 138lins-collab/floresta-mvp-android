@@ -1,0 +1,2 @@
+rootProject.name = "FlorestaMVP"
+include ':app'

@@ -247,7 +247,7 @@ inline void buildInfra() {
     // viram vala ou paredao onde ha montanha. Estrada: media movel ao longo da rota (declive suave).
     auto smoothH = [](double x, double z) { const float hm = height(x, z); const Local L = sample(x, z); return hm + microHeight(x, z, hm, L.R, 1.0f, 3000.0f, 1.0f); };
     for (int c = 0; c < nc; ++c) { gI.cityH[c] = std::fmax(smoothH(macrodata::kCity[c].x, macrodata::kCity[c].z), 5.0f); }
-    std::vector<float> rh(size_t(roaddata::kStart[roaddata::kRoutes]));
+    std::vector<float> rh(static_cast<size_t>(roaddata::kStart[roaddata::kRoutes]));   // v0.22.5-android: o clang do NDK lia a linha antiga como declaracao de funcao
     for (int r = 0; r < roaddata::kRoutes; ++r) {
         const int a = roaddata::kStart[r], b = roaddata::kStart[r + 1];
         for (int k = a; k < b; ++k) rh[k] = smoothH(roaddata::kXZ[k * 2], roaddata::kXZ[k * 2 + 1]);

@@ -1,0 +1,41 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'com.floresta.mvp'
+    compileSdk 34
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId 'com.floresta.mvp'
+        minSdk 21
+        targetSdk 34
+        versionCode 2302
+        versionName '0.23.2'
+        externalNativeBuild {
+            ndkBuild {
+                arguments 'APP_PLATFORM=android-21'
+                // celulares de 64 bits (quase todos desde 2017). Para incluir arm 32 bits: 'armeabi-v7a'
+                abiFilters 'arm64-v8a'
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // APK otimizado e ja assinado com a chave de debug: instala direto no celular.
+            // Para publicar na Play Store, troque por uma chave sua (veja LEIA-ME-ANDROID.md).
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    externalNativeBuild {
+        ndkBuild {
+            path 'jni/Android.mk'
+        }
+    }
+
+    lint {
+        abortOnError false
+    }
+}

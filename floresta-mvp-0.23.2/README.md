@@ -470,3 +470,21 @@ Arvore morta, Sumauma, Acacia, Baoba, Cipreste de brejo (com sapopema e "joelhos
 - Cena de teste (Thalara, Alta, 13 h): rio em Y contínuo, sem ponta triangular; verificado também em Média/Baixa, foz, garganta e rio largo.
 ### Limitações 0.23.1
 - Sem medição de FPS (só software); geomorphing temporal e janela "quadrada" além da transição de altura/cor não tratados; o LOD adaptativo de 0.23.0 (+67 % de triângulos) foi mantido — não reduzi nem medi o custo; .exe não verificado.
+
+## 0.23.1 — streaming, estradas distantes, cores
+- **Streaming sem travadas:** `addFarGrid` virou um job retomável (`FarJob`: alturas → vértices → níveis → células → saias) com relógio checado por linha/célula; `stageSlice(4.0)`; geração do terreno em 1 linha/passo e final (blur, ecologia, malha d'água em 3 partes) retomável; normais da malha pelos vizinhos (antes 4 `terrainH` extras/vértice); cache de hidrografia por coordenada (`waterC`). Pior fatia no pântano: 515 → ~10–24 ms (software, ver `RELATORIO_TESTES_0.23.1_streaming.md`).
+- **LOD adaptativo por erro projetado na tela** (px = erro/dist·700) e só refina água/costa onde há mudança real de superfície (planos de brejo ao nível do mar não são mais refinados): 94,5 k → ~77 k triângulos nessa cena.
+- **Estradas:** faixas geométricas (190 m–3,2 km) seguindo `macro::gI.seg`, sobre a superfície desenhada do anel, polygon offset; cor = terreno sem estrada ↔ estrada (terra/pedra/areia/trilha na neve), esmaece 1,8→3,2 km; além disso, pintura nos vértices com contraste ∝ cobertura (sem engordar a estrada). `FL_NOROADRIB=1` desliga.
+- **Macro-textura procedural** (3 escalas globais: ~180 m, ~1,1 km, ~6 km) no terreno distante: clareiras/densidade de mata, solo exposto/capim/vegetação (secos), lama/água escura (pântano), afloramentos por inclinação, falhas na neve.
+- `terrainH()` da 0.23.1 preservado.
+### Não feito / não validado
+- Threads auxiliares (async), double buffering além do existente, cache espacial entre janelas, máscara de estrada em textura/mipmaps, texturas médias reais do terreno próximo como referência, geomorphing temporal, janela "quadrada" além da transição existente.
+- Sem FPS/p95/p99/RAM em Celeron; sem teste de montanha nevada COM estrada, deserto e transições entre biomas; mudança de cor distante é sutil nas capturas.
+
+## 0.23.1 (b) — carga mais rápida e terreno distante graduado
+- **Orçamento adaptativo** da construção do mundo: 3–10 ms/quadro conforme a folga do quadro (alvo ~16 ms), mínimo 6 ms quando o jogador está longe do centro da janela. (Antes: fixo 4 ms, que deixou a carga lenta.)
+- **Terreno distante com resolução por anel** (`kRingN`): célula 6,25 / 16,7 / 40 / 100 / 200 / 400 / 800 / 1600 m (antes 12,5 / 25 / 50 / 100 …); a qualidade cai gradualmente com a distância. Thresholds do LOD adaptativo ajustados (≈92 k triângulos na cena de teste, contra ≈77 k antes).
+- **Janela de 1 km × 1 km NÃO foi implementada** (ver relatório): a janela física continua 400 × 400 m; os anéis 200–800 m (≈1,6 km de lado) ficaram bem mais finos.
+
+## 0.23.2 — streaming assíncrono da malha distante
+Ver `ARQUITETURA_STREAMING_0.23.2.md` (o que foi feito e o que NÃO foi) e `RELATORIO_0.23.2.md` (medições). Resumo: a malha distante (anéis + estradas) é gerada numa thread persistente com contexto imutável, bit a bit idêntica à síncrona; chunks de 32 m, LRU e clipmaps toroidais NÃO foram implementados.
