@@ -462,3 +462,11 @@ Arvore morta, Sumauma, Acacia, Baoba, Cipreste de brejo (com sapopema e "joelhos
 - Custo: +~67 % de triângulos na malha distante no teste de Thalara (57 k → 96 k). `FL_NOLOD=1` desliga; `FL_LODDBG=1` imprime contagem.
 ### Não feito / não verificado
 - Geomorphing temporal (interpolação animada entre níveis) NÃO feito; a janela quadrada de 400 m não foi tratada além da suavização de cor; rios muito distantes simplificados e lagos distantes não alterados; sem medição em Celeron.
+
+## 0.23.1 — transição definitiva terreno próximo/distante
+- **Causa raiz dos rios interrompidos (Thalara):** `terrainH()` fora da janela fazia `lerp(heightAt(x,z), farProc(x,z), smooth(0,300,dE))`; como `gridAt` prende as coordenadas na borda, a altura da borda era estendida por até 300 m, enchendo vales e cobrindo rios.
+- **Correção:** fora da janela a altura é `farProc(x,z)` + desvio `(heightAt − farProc)` medido no ponto da borda mais próximo, dissolvido em 150 m. Em dE=0 coincide exatamente com a janela (sem degrau); a partir de 150 m é só a função distante (nada é "esticado"). O teste de profundidade da água não foi alterado nem os rios foram elevados.
+- Fitas d'água invadem 5 m a janela (antes 20 m: a sobreposição de duas camadas translúcidas escurecia um polígono).
+- Cena de teste (Thalara, Alta, 13 h): rio em Y contínuo, sem ponta triangular; verificado também em Média/Baixa, foz, garganta e rio largo.
+### Limitações 0.23.1
+- Sem medição de FPS (só software); geomorphing temporal e janela "quadrada" além da transição de altura/cor não tratados; o LOD adaptativo de 0.23.0 (+67 % de triângulos) foi mantido — não reduzi nem medi o custo; .exe não verificado.

@@ -1576,7 +1576,7 @@ void buildWaterMesh() {
                 const float az2[4] = {A.z + A.nz * A.h, A.z - A.nz * A.h, B.z + B.nz * B.h, B.z - B.nz * B.h};
                 const float ay[4] = {A.y, A.y, B.y, B.y};
                 bool inside = true;
-                for (int q = 0; q < 4; ++q) if (std::fabs(ax2[q]) > kWorldHalf - 20.0f || std::fabs(az2[q]) > kWorldHalf - 20.0f) inside = false;   // v0.23.0: a fita invade 20 m a janela (sem fresta de rio na costura)
+                for (int q = 0; q < 4; ++q) if (std::fabs(ax2[q]) > kWorldHalf - 5.0f || std::fabs(az2[q]) > kWorldHalf - 5.0f) inside = false;   // v0.23.0: a fita invade 5 m a janela (sem fresta de rio na costura)
                 if (inside) continue;   // coberto pela malha fina
                 const int o[6] = {0, 2, 1, 1, 2, 3};
                 for (int t = 0; t < 6; ++t) {
@@ -2102,10 +2102,16 @@ float farProc(float x, float z) {   // v0.22.3: o relevo distante e o mesmo do j
 float terrainH(float x, float z) {
     const float ex = std::max(std::fabs(x) - kWorldHalf, 0.0f);
     const float ez = std::max(std::fabs(z) - kWorldHalf, 0.0f);
-    const float h0 = heightAt(x, z);
     const float dE = std::sqrt(ex * ex + ez * ez);
-    if (dE <= 0.0f) return h0;
-    return lerp(h0, farProc(x, z), smooth(0.0f, 300.0f, dE));
+    if (dE <= 0.0f) return heightAt(x, z);
+    // v0.23.1: fora da janela a altura e SEMPRE a funcao distante (o terreno nunca e "estendido" a partir da borda: gridAt prende as coordenadas
+    // e prolongava a altura da borda ate 300 m, enchendo vales e cobrindo rios). A continuidade vem de um desvio (janela - distante) medido no
+    // ponto da BORDA mais proximo, que se dissolve com a distancia: em dE = 0 iguala a janela exatamente; em dE >= 150 m e so farProc.
+    const float bx = std::fmax(-kWorldHalf, std::fmin(kWorldHalf, x)), bz = std::fmax(-kWorldHalf, std::fmin(kWorldHalf, z));
+    const float fp = farProc(x, z);
+    const float k = 1.0f - smooth(0.0f, 150.0f, dE);
+    if (k <= 0.0f) return fp;
+    return fp + (heightAt(bx, bz) - farProc(bx, bz)) * k;
 }
 
 // Altura da superficie REAL desenhada (a malha, nao a funcao). As cascatas de sombra usam esta,
