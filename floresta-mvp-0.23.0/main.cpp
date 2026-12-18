@@ -1066,7 +1066,9 @@ std::vector<float> gGroundCol;        // cor media do chao por vertice (3 floats
 std::vector<float> gInfraW;             // v0.22.5: por vertice: peso da estrada, pavimento da cidade
 std::vector<float> gInfraClr;           // v0.22.5: por vertice: 1 = sem vegetacao (estrada/cidade)
 std::vector<float> gWaterY;             // v0.22.6: por vertice: nivel d'agua local (rio/lago) ou -1e9
-std::vector<float> gWaterRiv, gWaterLake;   // v0.22.6: malhas d'agua (triangulos; rio: x y z u v, lago: x y z)
+std::vector<float> gWaterRiv, gWaterLake;
+std::vector<float> gWaterRivA;   // v0.23.0: 3 floats por vertice de gWaterRiv: correnteza (fx, fz) e velocidade (m/s); (0,0,0) = lago/sem correnteza
+std::vector<float> gWaterFl;     // v0.23.0: por vertice da grade: fx, fz, sp   // v0.22.6: malhas d'agua (triangulos; rio: x y z u v, lago: x y z)
 std::vector<float> gDry;              // aridez por vertice (0..1): grama seca
 struct EcoNode { float shrub, grass, dry; };
 constexpr int kEcoN = 26;             // nos de 16 m sobre a janela: ecologia local para arbustos e grama
@@ -1450,7 +1452,7 @@ float farProc(float x, float z);
 // com o relevo esculpido (leito parabolico) => sempre alinhada ao leito, na largura do mapa. Blocos de 8 m inteiramente submersos viram 1 quadrado; a borda usa 4 m.
 // Lagos fora da janela: quadrados de 64 m ate ~1 km (alem: malha distante achatada + pintura).
 void buildWaterMesh() {
-    gWaterRiv.clear(); gWaterLake.clear();
+    gWaterRiv.clear(); gWaterLake.clear(); gWaterRivA.clear();
     if (!macro::gW.ok) return;
     const int n = kGridVerts;
     {
@@ -1471,6 +1473,22 @@ void buildWaterMesh() {
                     if (c) lv[size_t(j) * n + i] = sum / float(c);
                 }
         }
+        std::vector<float> fl(gWaterFl);   // dilata a correnteza ate cobrir o mesmo anel que o nivel
+        for (int pass = 0; pass < 3; ++pass) {
+            std::vector<float> src = fl;
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    const size_t q = (size_t(j) * n + size_t(i)) * 3;
+                    if (src[q] != 0.0f || src[q + 1] != 0.0f) continue;
+                    float sx = 0.0f, sz = 0.0f, ss = 0.0f; int c = 0;
+                    for (int dj = -1; dj <= 1; ++dj) for (int di = -1; di <= 1; ++di) {
+                        const int jj = j + dj, ii = i + di; if (jj < 0 || jj >= n || ii < 0 || ii >= n) continue;
+                        const size_t r = (size_t(jj) * n + size_t(ii)) * 3;
+                        if (src[r] != 0.0f || src[r + 1] != 0.0f) { sx += src[r]; sz += src[r + 1]; ss += src[r + 2]; ++c; }
+                    }
+                    if (c) { const float m = std::sqrt(sx * sx + sz * sz); if (m > 1e-4f) { fl[q] = sx / m; fl[q + 1] = sz / m; fl[q + 2] = ss / float(c); } }
+                }
+        }
         auto L = [&](int i, int j) { return lv[size_t(j) * n + size_t(i)]; };
         auto Hh = [&](int i, int j) { return gHeight[size_t(j) * n + size_t(i)]; };
         auto quad = [&](int i0, int j0, int s) {
@@ -1482,6 +1500,7 @@ void buildWaterMesh() {
             for (int t = 0; t < 6; ++t) {
                 const int k = o[t];
                 gWaterRiv.push_back(float(ci[k] - kGridHalf) * kTile); gWaterRiv.push_back(y[k]); gWaterRiv.push_back(float(cj[k] - kGridHalf) * kTile);
+                const float* f3 = &fl[(size_t(cj[k]) * n + size_t(ci[k])) * 3]; gWaterRivA.push_back(f3[0]); gWaterRivA.push_back(f3[1]); gWaterRivA.push_back(f3[2]);
             }
         };
         for (int J = 0; J + 4 < n; J += 4)
@@ -1514,7 +1533,7 @@ void buildWaterMesh() {
                 for (uint32_t k = W.start[bk]; k < W.start[bk + 1]; ++k) segs.push_back(W.list[k]);
             }
         std::sort(segs.begin(), segs.end()); segs.erase(std::unique(segs.begin(), segs.end()), segs.end());
-        struct P3 { float x, z, y, h, nx, nz; };
+        struct P3 { float x, z, y, h, nx, nz, tx, tz, sp; };
         std::vector<P3> pc;
         for (uint32_t si : segs) {
             const uint32_t a = W.segA[si];
@@ -1549,7 +1568,7 @@ void buildWaterMesh() {
                 const P3& p0 = pc[k > 0 ? k - 1 : k]; const P3& p1 = pc[k + 1 < pc.size() ? k + 1 : k];
                 float dx = p1.x - p0.x, dz = p1.z - p0.z; const float dl = std::sqrt(dx * dx + dz * dz);
                 if (dl > 1e-3f) { dx /= dl; dz /= dl; }
-                pc[k].nx = -dz; pc[k].nz = dx;
+                pc[k].nx = -dz; pc[k].nz = dx; pc[k].tx = dx; pc[k].tz = dz; pc[k].sp = std::fmin(5.0f, std::fmax(0.8f, 0.7f + 9.0f / std::sqrt(std::fmax(pc[k].h, 4.0f))));
             }
             for (size_t k = 0; k + 1 < pc.size(); ++k) {
                 const P3& A = pc[k]; const P3& B = pc[k + 1];
@@ -1560,7 +1579,10 @@ void buildWaterMesh() {
                 for (int q = 0; q < 4; ++q) if (std::fabs(ax2[q]) > kWorldHalf || std::fabs(az2[q]) > kWorldHalf) inside = false;
                 if (inside) continue;   // coberto pela malha fina
                 const int o[6] = {0, 2, 1, 1, 2, 3};
-                for (int t = 0; t < 6; ++t) { const int q = o[t]; gWaterRiv.push_back(ax2[q]); gWaterRiv.push_back(ay[q]); gWaterRiv.push_back(az2[q]); }
+                for (int t = 0; t < 6; ++t) {
+                    const int q = o[t]; gWaterRiv.push_back(ax2[q]); gWaterRiv.push_back(ay[q]); gWaterRiv.push_back(az2[q]);
+                    const P3& Pq = q < 2 ? A : B; gWaterRivA.push_back(Pq.tx); gWaterRivA.push_back(Pq.tz); gWaterRivA.push_back(Pq.sp);
+                }
             }
         }
     }
@@ -1601,7 +1623,7 @@ bool generateTerrain(int& cur, bool all) {
         gGroundCol.assign(size_t(n) * size_t(n) * 3, 0.0f);
         gInfraW.assign(size_t(n) * size_t(n) * 3, 0.0f);
         gInfraClr.assign(size_t(n) * size_t(n), 0.0f);
-        gWaterY.assign(size_t(n) * size_t(n), -1e9f);
+        gWaterY.assign(size_t(n) * size_t(n), -1e9f); gWaterFl.assign(size_t(n) * size_t(n) * 3, 0.0f);
     }
     while (cur < n) {
         const int jEnd = all ? n : std::min(n, cur + 10);
@@ -1618,7 +1640,7 @@ bool generateTerrain(int& cur, bool all) {
             const macro::Water Wt = macro::water(gx, gz);   // v0.22.6: rios e lagos (vale / bacia sobre o relevo e a estrada: o vau fica na agua)
             const float h = macro::applyWater(macro::applyInfra(hm + macro::microHeight(gx, gz, hm, L.R, hillK, 0.0f, bigK), I), Wt);
             const float wk = (Wt.anyR || Wt.anyL) ? macro::bankK(Wt) : 0.0f;
-            { const float ws = (Wt.anyR || Wt.anyL) ? macro::waterInfluence(Wt) : -1e9f; gWaterY[size_t(j) * size_t(n) + size_t(i)] = ws > -1e8f ? ws + gYoff : -1e9f; }
+            { const float ws = (Wt.anyR || Wt.anyL) ? macro::waterInfluence(Wt) : -1e9f; gWaterY[size_t(j) * size_t(n) + size_t(i)] = ws > -1e8f ? ws + gYoff : -1e9f; if (ws > -1e8f && Wt.anyR && Wt.rd < Wt.rhw + macro::bankW(Wt.rhw) + 5.0f) { float* f3 = &gWaterFl[(size_t(j) * size_t(n) + size_t(i)) * 3]; f3[0] = Wt.fx; f3[1] = Wt.fz; f3[2] = Wt.sp; }; }
             const size_t q = size_t(j) * size_t(n) + size_t(i);
             gInfraW[q * 3] = I.road * (1.0f - wk); gInfraW[q * 3 + 1] = I.plaza; gInfraW[q * 3 + 2] = I.stone; gInfraClr[q] = I.clear;
             gHeight[q] = h + gYoff;
@@ -2669,6 +2691,7 @@ struct GLX {
     GLenum (*CheckFramebufferStatus)(GLenum);
 } gx;
 
+constexpr GLenum kGLLumAlpha = 0x190A;   // GL_LUMINANCE_ALPHA
 constexpr GLenum kTex0 = 0x84C0;  // GL_TEXTURE0
 
 struct Uniforms {
@@ -7857,20 +7880,23 @@ void drawWorldItems(const Env& env, const Camera& cam, float yaw, float pitch) {
 // Plano unico no nivel do mar (y = gYoff) em aneis concentricos em torno da camera (~350 vertices recalculados por quadro). A cor de cada vertice
 // mistura o fundo escuro com o ceu pelo angulo de visada (Fresnel barato): perto olha-se para dentro d'agua, no horizonte ela vira o ceu.
 // Desenhada por ultimo (depois de arvores/NPCs), com teste de profundidade e sem escrever nela.
-// ----------------------------------------------------------------- v0.23.0: OCEANO (ondas de Gerstner no vertex shader, guiadas pelo mapa de ventos)
-// Malha: quadrados aninhados centrados na camera (1 / 2 / 4 / 8 m ate +-32 / 80 / 200 / 480 m; Media: o dobro de espacamento), VBO estatico unico
-// (coordenadas RELATIVAS a camera; as ondas sao funcoes analiticas das coordenadas globais: a fase por onda e fixada na CPU em double -> sem salto ao mudar a janela).
-// O fan plano antigo continua por baixo (cobre fresta entre aneis e o mar > 480 m). Baixa: so o fan (pipeline fixo, sem shader).
-// Campo de profundidade do mar: textura 96x96 (4 m, +-192 m) montada em fatias (576 amostras/quadro) a partir de terrainH; da a espuma de costa e a arrebentacao.
-const char* kSeaVertSrc = R"GLSL(#version 120
+// ----------------------------------------------------------------- v0.23.0: AGUA UNIFICADA (oceano + rios + lagos) - ondas de Gerstner no vertex shader, guiadas pelo mapa de ventos
+// Malha do mar: quadrados aninhados centrados na camera (1/2/4/8 m ate +-32/80/200/480 m; Media: o dobro), VBO estatico unico, coordenadas RELATIVAS a camera.
+// Rios e lagos (malhas da janela/fitas distantes) usam O MESMO fragment shader do mar (cor, Fresnel, brilho, bruma, profundidade): na foz o rio vira mar sem emenda
+// (a altura e a amplitude das ondas entram aos poucos quando o nivel d'agua do rio chega perto do nivel do mar; ver vRt). Correnteza = direcao do leito por vertice.
+// Campo de profundidade/distancia a costa: textura 96x96 (4 m, +-192 m; canais L = profundidade/16 m, A = distancia a costa/192 m), montada em fatias a partir de terrainH.
+// Fase das ondas: estado persistente por onda; quando a direcao do vento gira, a fase e compensada NO PONTO DO JOGADOR (as cristas nao saltam).
+const char* kSeaCommonVS = R"GLSL(#version 120
 uniform vec2 uCam; uniform float uY, uAmpK, uHigh, uVtf, uPres;
 uniform vec4 uW0, uW1, uW2, uW3, uPh;
 uniform sampler2D uDepth; uniform vec3 uDC;
-varying vec2 vXZ; varying vec3 vN; varying vec3 vP; varying float vFoam, vEdge;
-float dAt(vec2 xz) {
+varying vec2 vXZ, vFlow; varying vec3 vN, vP; varying float vFoam, vEdge, vRt, vSp;
+vec2 dAt2(vec2 xz) {   // x = profundidade (m), y = distancia a costa (m)
     vec2 uv = (xz - uDC.xy) / (2.0 * uDC.z) + 0.5;
-    vec2 oq = max(abs(uv - 0.5) - 0.5, 0.0);   // fora do mapa: a profundidade da borda vai a 16 m ao longo de ~100 m (sem degrau quadrado)
-    return mix(texture2D(uDepth, clamp(uv, 0.0, 1.0)).r * 16.0, 16.0, smoothstep(0.0, 0.25, max(oq.x, oq.y)));
+    vec2 oq = max(abs(uv - 0.5) - 0.5, 0.0);
+    vec4 t = texture2D(uDepth, clamp(uv, 0.0, 1.0));
+    float o = smoothstep(0.0, 0.25, max(oq.x, oq.y));
+    return vec2(mix(t.r * 16.0, 16.0, o), mix(t.a * 192.0, 192.0, o));
 }
 void wave(vec4 w, float ph, vec2 xz, float kf, float qs, inout vec3 disp, inout vec3 nrm, inout float crest) {
     float k = length(w.xy); vec2 D = w.xy / k;
@@ -7881,73 +7907,104 @@ void wave(vec4 w, float ph, vec2 xz, float kf, float qs, inout vec3 disp, inout 
     nrm.xz -= D * (k * A * c); nrm.y -= Q * k * A * s;
     crest += qs * kf * s;
 }
-void main() {
+// soma das ondas (kf = fator de amplitude 0..1): deslocamento, normal e espuma de crista
+void seaWaves(vec2 xz, float kf, vec2 dd, out vec3 disp, out vec3 nrm, out float foam) {
+    float qs = 0.22 * smoothstep(0.3, 1.1, uAmpK);
+    disp = vec3(0.0); nrm = vec3(0.0); float crest = 0.0;
+    wave(uW0, uPh.x, xz, kf, qs, disp, nrm, crest);
+    wave(uW1, uPh.y, xz, kf, qs, disp, nrm, crest);
+    if (uHigh > 0.5) { wave(uW2, uPh.z, xz, kf, qs, disp, nrm, crest); wave(uW3, uPh.w, xz, kf, qs, disp, nrm, crest); }
+    foam = smoothstep(0.62, 0.92, crest) * smoothstep(0.7, 1.3, uAmpK) * 0.7;
+    if (uHigh > 0.5 && uVtf > 0.5 && dd.x < 11.0) {   // arrebentacao: cristas a cada ~26 m paralelas a costa (fase = DISTANCIA a costa), altura pela profundidade
+        float band = smoothstep(0.25, 2.5, dd.x) * (1.0 - smoothstep(4.5, 10.0, dd.x)) * kf;
+        if (band > 0.0) {
+            vec2 g = vec2(dAt2(xz + vec2(6.0, 0.0)).y - dAt2(xz - vec2(6.0, 0.0)).y, dAt2(xz + vec2(0.0, 6.0)).y - dAt2(xz - vec2(0.0, 6.0)).y);
+            float gl = length(g); vec2 sd = gl > 1e-4 ? -g / gl : vec2(0.0);
+            float kS = 0.2417, A0 = max(0.55 * uAmpK, 0.2), A = A0 * band, Qe = 0.85 / (kS * A0);
+            float th = -kS * dd.y + uW3.w, s = sin(th), c = cos(th);
+            disp.xz += sd * (Qe * A * c); disp.y += A * s;
+            nrm.xz -= sd * (kS * A * c); nrm.y -= Qe * kS * A * s;
+            foam = max(foam, band * smoothstep(0.80, 0.97, s) * 0.6);
+        }
+    }
+}
+)GLSL";
+const char* kSeaVertMain = R"GLSL(
+void main() {   // malha do mar (quadrados aninhados, coordenadas relativas a camera)
     vec2 rel = gl_Vertex.xy; vec2 xz = uCam + rel;
     float dist = max(abs(rel.x), abs(rel.y));
     float fade = 1.0 - smoothstep(280.0, 470.0, dist);
-    float d = 16.0;
-    if (uVtf > 0.5) d = dAt(xz);
-    float sh = mix(0.45, 1.0, smoothstep(0.3, 6.0, d));
-    float kf = fade * sh * uPres;
-    float qs = 0.22 * smoothstep(0.3, 1.1, uAmpK);
-    vec3 disp = vec3(0.0), nrm = vec3(0.0); float crest = 0.0;
-    wave(uW0, uPh.x, xz, kf, qs, disp, nrm, crest);
-    wave(uW1, uPh.y, xz, kf, qs, disp, nrm, crest);
-    float foam = 0.0;
-    if (uHigh > 0.5) {
-        wave(uW2, uPh.z, xz, kf, qs, disp, nrm, crest);
-        wave(uW3, uPh.w, xz, kf, qs, disp, nrm, crest);
-    }
-    foam = smoothstep(0.62, 0.92, crest) * smoothstep(0.7, 1.3, uAmpK) * 0.7;
-    if (uHigh > 0.5 && uVtf > 0.5 && d < 11.0) {   // arrebentacao: onda de fase = profundidade (cristas paralelas a costa), anda para a praia e se dissipa na areia
-        float band = smoothstep(0.25, 2.5, d) * (1.0 - smoothstep(4.5, 10.0, d)) * fade * uPres;
-        if (band > 0.0) {
-            vec2 g = vec2(dAt(xz + vec2(6.0, 0.0)) - dAt(xz - vec2(6.0, 0.0)), dAt(xz + vec2(0.0, 6.0)) - dAt(xz - vec2(0.0, 6.0)));
-            float gl = length(g); vec2 sd = gl > 1e-4 ? -g / gl : vec2(0.0);
-            float kS = 0.2094, A0 = max(0.55 * uAmpK, 0.2), A = A0 * band, Qe = 0.85 / (kS * A0);
-            float th = -kS * d + uPh.w * 0.0 + uW3.w, s = sin(th), c = cos(th);
-            disp.xz += sd * (Qe * A * c); disp.y += A * s;
-            nrm.xz -= sd * (kS * A * c); nrm.y -= Qe * kS * A * s;
-            foam = max(foam, band * smoothstep(0.55, 0.95, s));
-        }
-    }
+    vec2 dd = vec2(16.0, 192.0);
+    if (uVtf > 0.5) dd = dAt2(xz);
+    float sh = mix(0.45, 1.0, smoothstep(0.3, 6.0, dd.x));
+    vec3 disp, nrm; float foam;
+    seaWaves(xz, fade * sh * uPres, dd, disp, nrm, foam);
     vec3 P = vec3(xz.x + disp.x, uY + disp.y, xz.y + disp.z);
-    vXZ = xz; vP = P; vFoam = foam; vEdge = 1.0 - smoothstep(330.0, 470.0, dist);   // a malha se dissolve no mar plano (sem borda quadrada)
-    vN = vec3(nrm.x, 1.0 + nrm.y, nrm.z);
+    vXZ = xz; vP = P; vFoam = foam; vEdge = 1.0 - smoothstep(330.0, 470.0, dist);
+    vN = vec3(nrm.x, 1.0 + nrm.y, nrm.z); vRt = 0.0; vFlow = vec2(0.0); vSp = 0.0;
+    gl_Position = gl_ModelViewProjectionMatrix * vec4(P, 1.0);
+}
+)GLSL";
+const char* kRivVertMain = R"GLSL(
+void main() {   // rios e lagos: vertices em coordenadas locais (x, y, z) + correnteza (vetor velocidade, m/s) em gl_MultiTexCoord0
+    vec3 pw = gl_Vertex.xyz;
+    float rt = smoothstep(0.25, 3.0, pw.y - uY);    // 0 = ao nivel do mar (foz: vira oceano), 1 = rio/lago acima do mar
+    float dist = max(abs(pw.x - uCam.x), abs(pw.z - uCam.y));
+    float fade = 1.0 - smoothstep(280.0, 470.0, dist);
+    vec2 dd = vec2(16.0, 192.0);
+    if (uVtf > 0.5) dd = dAt2(pw.xz);
+    float sh = mix(0.45, 1.0, smoothstep(0.3, 6.0, dd.x));
+    vec3 disp, nrm; float foam;
+    seaWaves(pw.xz, (1.0 - rt) * fade * sh * uPres, dd, disp, nrm, foam);
+    vec3 P = vec3(pw.x + disp.x * (1.0 - rt), mix(uY + disp.y, pw.y, rt), pw.z + disp.z * (1.0 - rt));
+    vXZ = pw.xz; vP = P; vFoam = foam * (1.0 - rt); vEdge = 1.0; vRt = rt;
+    vN = mix(vec3(nrm.x, 1.0 + nrm.y, nrm.z), vec3(0.0, 1.0, 0.0), rt);
+    vFlow = gl_MultiTexCoord0.xy; vSp = length(vFlow);
     gl_Position = gl_ModelViewProjectionMatrix * vec4(P, 1.0);
 }
 )GLSL";
 const char* kSeaFragSrc = R"GLSL(#version 120
-uniform vec3 uCam3, uLdir, uLcol, uSky, uZen, uDeep, uShal; uniform float uAmb, uTime, uAmpK;
+uniform vec3 uCam3, uLdir, uLcol, uSky, uZen, uDeep, uShal, uRiv; uniform float uAmb, uTime, uAmpK;
 uniform vec2 uWdir; uniform sampler2D uNrm, uDepth; uniform vec3 uDC;
-varying vec2 vXZ; varying vec3 vN; varying vec3 vP; varying float vFoam, vEdge;
+varying vec2 vXZ, vFlow; varying vec3 vN, vP; varying float vFoam, vEdge, vRt, vSp;
 void main() {
     vec3 toC = uCam3 - vP; float dist = length(toC); vec3 V = toC / dist;
     vec3 N = normalize(vN);
+    float rt = vRt;
+    float fl = length(vFlow);
+    vec2 fd = fl > 0.01 ? vFlow / fl : uWdir;
+    float spd = fl > 0.01 ? fl : 0.0;
+    // micro-ondulacao: no mar deriva com o vento; no rio e arrastada pela correnteza do leito (sentido da foz); no lago, com o vento
+    vec2 v1 = mix(uWdir * 0.035, fd * (spd * 0.085), rt * step(0.01, fl));
+    vec2 v2 = mix(vec2(-uWdir.y, uWdir.x) * 0.02 - uWdir * 0.012, fd * (spd * 0.19 * 0.8), rt * step(0.01, fl));
+    vec4 a = texture2D(uNrm, vXZ * 0.06 - v1 * uTime * 0.7);
+    vec4 b = texture2D(uNrm, vXZ * 0.14 - v2 * uTime * 0.7);
     float mf = 1.0 - smoothstep(60.0, 320.0, dist);
-    vec2 w2 = vec2(-uWdir.y, uWdir.x);
-    vec4 a = texture2D(uNrm, vXZ * 0.085 + uWdir * (uTime * 0.035));
-    vec4 b = texture2D(uNrm, vXZ * 0.19 + w2 * (uTime * 0.02) - uWdir * (uTime * 0.012));
-    N = normalize(N + vec3((a.x + b.x - 1.0), 0.0, (a.y + b.y - 1.0)) * (0.40 * mf * (0.55 + 0.45 * uAmpK)));
+    N = normalize(N + vec3((a.x + b.x - 1.0), 0.0, (a.y + b.y - 1.0)) * (0.30 * mf * (0.55 + 0.45 * mix(uAmpK, 0.6 + 0.12 * spd, rt))));
     vec2 uv = (vXZ - uDC.xy) / (2.0 * uDC.z) + 0.5;
     vec2 oq = max(abs(uv - 0.5) - 0.5, 0.0);
-    float d = mix(texture2D(uDepth, clamp(uv, 0.0, 1.0)).r * 16.0, 16.0, smoothstep(0.0, 0.25, max(oq.x, oq.y)));
+    vec4 dt = texture2D(uDepth, clamp(uv, 0.0, 1.0));
+    float oo = smoothstep(0.0, 0.25, max(oq.x, oq.y));
+    float d = mix(dt.r * 16.0, 16.0, oo), sdist = mix(dt.a * 192.0, 192.0, oo);
     float cosv = max(dot(N, V), 0.0);
     float fres = 0.03 + 0.97 * pow(1.0 - cosv, 5.0);
     vec3 R = reflect(-V, N);
     vec3 refl = mix(uSky, uZen, sqrt(clamp(R.y, 0.0, 1.0)));
-    vec3 body = mix(uShal, uDeep, smoothstep(0.3, 9.0, d));
+    vec3 body = mix(mix(uShal, uDeep, smoothstep(0.3, 9.0, d)), uRiv, rt);   // mesma cor do mar na foz (rt = 0); verde-turvo no rio/lago
     vec3 col = mix(body, refl, clamp(fres * 0.85 + 0.10, 0.0, 1.0));
     vec3 H = normalize(uLdir + V);
     float nh = max(dot(N, H), 0.0);
     col += uLcol * (pow(nh, 120.0) * 1.1 + pow(nh, 14.0) * 0.12);
-    float wash = 0.5 + 0.5 * sin(uTime * 1.3 + d * 2.2 + a.a * 6.0);
-    float shore = (1.0 - smoothstep(0.03, 0.30 + 0.25 * uAmpK, d)) * (0.45 + 0.55 * wash);
-    float fn = texture2D(uNrm, vXZ * 0.045 + uWdir * (uTime * 0.01)).a * 0.6 + b.a * 0.5;
-    float foam = clamp(vFoam * 1.25 + shore, 0.0, 1.0);
-    float mask = step(1.0 - foam * 0.45, fn) * smoothstep(0.05, 0.25, foam);
+    // espuma: crista, lavagem da praia (largura oscila com a onda) e corredeiras (rio rapido/estreito)
+    float wash = 0.5 + 0.5 * sin(uTime * 0.9);
+    float shore = (1.0 - smoothstep(0.0, 0.9 + 1.5 * wash * (0.6 + 0.4 * uAmpK), sdist)) * (1.0 - rt) * (0.55 + 0.45 * sin(uTime * 1.3 + a.a * 6.0));
+    float rapid = smoothstep(3.2, 5.0, spd) * rt * 0.55;
+    float fn = texture2D(uNrm, vXZ * 0.045 - fd * (spd * 0.045 * uTime) + uWdir * (uTime * 0.01) * (1.0 - rt)).a * 0.6 + b.a * 0.5;
+    float foam = clamp(vFoam * 1.25 + shore + rapid, 0.0, 1.0);
+    float thr = 1.0 - foam * 0.45;
+    float mask = smoothstep(thr - 0.07, thr + 0.07, fn) * smoothstep(0.05, 0.25, foam);
     col = mix(col, vec3(0.92, 0.96, 1.0) * (0.35 + 0.65 * uAmb), mask * 0.85);
-    float alpha = mix(0.38, 0.95, smoothstep(0.1, 3.5, d));
+    float alpha = mix(mix(0.38, 0.95, smoothstep(0.1, 3.5, d)), 0.93, rt);
     alpha = max(alpha, max(fres, mask));
     float f = 0.8 * (1.0 - exp(-dist * 0.00018));
     col = mix(col, uSky, f);
@@ -7957,16 +8014,18 @@ void main() {
 )GLSL";
 
 struct Sea {
-    GLuint prog = 0, vbo = 0, ibo = 0, nrmTex = 0, depTex = 0;
+    GLuint prog = 0, progR = 0, vbo = 0, ibo = 0, nrmTex = 0, depTex = 0;
     int nIdx = 0, tierBuilt = -1; bool vtf = false, ok = false, bufOk = false;
     std::vector<float> vtx; std::vector<uint16_t> idx;
-    // campo de profundidade
     static constexpr int N = 96; static constexpr float kCell = 4.0f;
-    uint8_t cur[N * N] = {}, stage[N * N] = {};
-    double cGx = 0.0, cGz = 0.0, bGx = 0.0, bGz = 0.0;   // centro (global) vigente / em montagem
-    bool have = false, building = false; int row = 0; bool anySea = false, stageSea = false; double bOx = 1e18, bOz = 1e18, cOx = 1e18, cOz = 1e18;   // origem da janela na montagem / vigente
+    uint8_t cur[N * N * 2] = {}, stage[N * N * 2] = {};   // L = profundidade, A = distancia a costa
+    double cGx = 0.0, cGz = 0.0, bGx = 0.0, bGz = 0.0;
+    bool have = false, building = false; int row = 0; bool anySea = false, stageSea = false; double bOx = 1e18, bOz = 1e18, cOx = 1e18, cOz = 1e18;
     float pres = 0.0f; double t = 0.0; Uint32 lastTicks = 0;
     float wu = 1.0f, wv = 0.0f, wsp = 4.0f; bool wInit = false;
+    // ondas (estado persistente)
+    double kx[4] = {}, kz[4] = {}, phi[4] = {}; bool phInit = false;
+    float W[4][4] = {}, Ph[4] = {}, ampK = 0.5f;   // do ultimo quadro (CPU: seaHeightAt)
 } gSea;
 typedef void (*PFNBINDBUF)(GLenum, GLuint); typedef void (*PFNGENBUF)(GLsizei, GLuint*); typedef void (*PFNBUFDATA)(GLenum, ptrdiff_t, const void*, GLenum);
 PFNBINDBUF pBindBuf = nullptr; PFNGENBUF pGenBuf = nullptr; PFNBUFDATA pBufData = nullptr;
@@ -7994,7 +8053,7 @@ void seaBuildMesh(int tier) {
     }
     S.nIdx = int(S.idx.size()); S.tierBuilt = tier;
     if (S.bufOk) {
-        pBindBuf(0x8892, S.vbo); pBufData(0x8892, ptrdiff_t(S.vtx.size() * sizeof(float)), S.vtx.data(), 0x88E4 /*STATIC_DRAW*/);
+        pBindBuf(0x8892, S.vbo); pBufData(0x8892, ptrdiff_t(S.vtx.size() * sizeof(float)), S.vtx.data(), 0x88E4);
         pBindBuf(0x8893, S.ibo); pBufData(0x8893, ptrdiff_t(S.idx.size() * sizeof(uint16_t)), S.idx.data(), 0x88E4);
         pBindBuf(0x8892, 0); pBindBuf(0x8893, 0);
     }
@@ -8002,12 +8061,13 @@ void seaBuildMesh(int tier) {
 void seaInit() {
     Sea& S = gSea;
     if (!gShaderOK) return;
-    S.prog = buildProgram(kSeaVertSrc, kSeaFragSrc);
-    if (!S.prog) { std::fprintf(stderr, "Oceano: shader indisponivel (fica o mar plano).\n"); return; }
+    const std::string common(kSeaCommonVS);
+    S.prog = buildProgram((common + kSeaVertMain).c_str(), kSeaFragSrc);
+    S.progR = buildProgram((common + kRivVertMain).c_str(), kSeaFragSrc);
+    if (!S.prog || !S.progR) { std::fprintf(stderr, "Oceano: shader indisponivel (fica o mar plano).\n"); S.prog = 0; return; }
     GLint vt = 0; glGetIntegerv(0x8B4C /*MAX_VERTEX_TEXTURE_IMAGE_UNITS*/, &vt); S.vtx.reserve(40000); S.vtf = vt > 0;
     S.bufOk = loadFn(pGenBuf, "glGenBuffers") && loadFn(pBindBuf, "glBindBuffer") && loadFn(pBufData, "glBufferData");
     if (S.bufOk) { pGenBuf(1, &S.vbo); pGenBuf(1, &S.ibo); }
-    // normal-map pequeno (64x64, periodico): RG = inclinacao, A = ruido de espuma
     constexpr int T = 64; static uint8_t px[T * T * 4];
     auto hgt = [&](int x, int y) {
         const float u = float(x) / T * 6.2831853f, v = float(y) / T * 6.2831853f;
@@ -8032,16 +8092,16 @@ void seaInit() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, Sea::N, Sea::N, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, S.cur);
+    glTexImage2D(GL_TEXTURE_2D, 0, kGLLumAlpha, Sea::N, Sea::N, 0, kGLLumAlpha, GL_UNSIGNED_BYTE, S.cur);
     glBindTexture(GL_TEXTURE_2D, 0);
     S.ok = true;
 }
-// fatia do campo de profundidade (retorna true se ha mar perto)
+// fatia do campo de profundidade; ao terminar calcula a distancia a costa (transformada de distancia 3-4 em 2 passadas)
 void seaDepthStep(const Camera& cam) {
     Sea& S = gSea;
     const double gx = gOx + double(cam.pos[0]), gz = gOz + double(cam.pos[2]);
-    if (gHeight.empty()) return;   // mundo ainda nao gerado
-    if (S.building && (S.bOx != gOx || S.bOz != gOz)) S.building = false;   // a janela trocou no meio da montagem: recomeca
+    if (gHeight.empty()) return;
+    if (S.building && (S.bOx != gOx || S.bOz != gOz)) S.building = false;
     if (!S.building) {
         if (!S.have || S.cOx != gOx || S.cOz != gOz || std::fabs(macro::wrapD(gx - S.cGx)) > 56.0 || std::fabs(gz - S.cGz) > 56.0) {
             S.building = true; S.row = 0; S.stageSea = false; S.bOx = gOx; S.bOz = gOz;
@@ -8054,65 +8114,88 @@ void seaDepthStep(const Camera& cam) {
             const float lx = float(macro::wrapD(S.bGx - gOx)) - half + (float(i) + 0.5f) * Sea::kCell, lz = float(S.bGz - gOz) - half + (float(S.row) + 0.5f) * Sea::kCell;
             const float dep = gYoff - terrainH(lx, lz);
             if (dep > 0.15f) S.stageSea = true;
-            S.stage[S.row * Sea::N + i] = uint8_t(std::fmax(0.0f, std::fmin(255.0f, dep / 16.0f * 255.0f + 0.5f)));
+            S.stage[(S.row * Sea::N + i) * 2] = uint8_t(std::fmax(0.0f, std::fmin(255.0f, dep / 16.0f * 255.0f + 0.5f)));
         }
     if (S.row >= Sea::N) {
-        if (std::getenv("FL_SEADBG")) { int mn = 255, mx = 0; long sum = 0; for (int q = 0; q < Sea::N * Sea::N; ++q) { mn = std::min<int>(mn, S.stage[q]); mx = std::max<int>(mx, S.stage[q]); sum += S.stage[q]; } std::fprintf(stderr, "SEA depth map: min %d max %d mean %.1f (x16/255 m) centro %.1f,%.1f gYoff %.1f cam %.1f,%.1f hCentro %.2f\n", mn, mx, double(sum) / (Sea::N * Sea::N), S.bGx, S.bGz, gYoff, cam.pos[0], cam.pos[2], terrainH(0, 0)); }
+        constexpr int N = Sea::N;
+        static int dist[N * N];
+        for (int q = 0; q < N * N; ++q) dist[q] = S.stage[q * 2] < 10 ? 0 : 9999;   // <~0,6 m = areia / margem
+        for (int j = 0; j < N; ++j) for (int i = 0; i < N; ++i) {
+            int& d = dist[j * N + i];
+            if (i > 0) d = std::min(d, dist[j * N + i - 1] + 3); if (j > 0) d = std::min(d, dist[(j - 1) * N + i] + 3);
+            if (i > 0 && j > 0) d = std::min(d, dist[(j - 1) * N + i - 1] + 4); if (i + 1 < N && j > 0) d = std::min(d, dist[(j - 1) * N + i + 1] + 4);
+        }
+        for (int j = N - 1; j >= 0; --j) for (int i = N - 1; i >= 0; --i) {
+            int& d = dist[j * N + i];
+            if (i + 1 < N) d = std::min(d, dist[j * N + i + 1] + 3); if (j + 1 < N) d = std::min(d, dist[(j + 1) * N + i] + 3);
+            if (i + 1 < N && j + 1 < N) d = std::min(d, dist[(j + 1) * N + i + 1] + 4); if (i > 0 && j + 1 < N) d = std::min(d, dist[(j + 1) * N + i - 1] + 4);
+        }
+        for (int q = 0; q < N * N; ++q) {
+            const float m = float(dist[q]) / 3.0f * Sea::kCell;   // metros
+            S.stage[q * 2 + 1] = uint8_t(std::fmax(0.0f, std::fmin(255.0f, m / 192.0f * 255.0f + 0.5f)));
+        }
         std::memcpy(S.cur, S.stage, sizeof(S.cur)); S.cGx = S.bGx; S.cGz = S.bGz; S.cOx = S.bOx; S.cOz = S.bOz; S.anySea = S.stageSea; S.have = true; S.building = false;
         glBindTexture(GL_TEXTURE_2D, S.depTex); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, Sea::N, Sea::N, GL_LUMINANCE, GL_UNSIGNED_BYTE, S.cur); glBindTexture(GL_TEXTURE_2D, 0);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, Sea::N, Sea::N, kGLLumAlpha, GL_UNSIGNED_BYTE, S.cur); glBindTexture(GL_TEXTURE_2D, 0);
     }
 }
-// altura do mar (m, relativa ao nivel 0) em coordenadas LOCAIS: a mesma soma de ondas para boias/objetos flutuantes (CPU); sem arrebentacao
-bool seaWaveParams(float W[4][4], float Ph[4], float& ampK);
+// altura do mar (m, relativa ao nivel 0) em coordenadas LOCAIS: a mesma soma de ondas do shader (sem arrebentacao), para boias/objetos flutuantes
 float seaHeightAt(float lx, float lz) {
-    float W[4][4], Ph[4], aK; seaWaveParams(W, Ph, aK);
+    const Sea& S = gSea;
     float y = 0.0f;
-    for (int i = 0; i < 4; ++i) y += W[i][2] * aK * std::sin(W[i][0] * lx + W[i][1] * lz + Ph[i]);
-    return y * gSea.pres;
+    for (int i = 0; i < 4; ++i) y += S.W[i][2] * S.ampK * std::sin(S.W[i][0] * lx + S.W[i][1] * lz + S.Ph[i]);
+    return y * S.pres;
 }
-bool seaWaveParams(float W[4][4], float Ph[4], float& ampK) {
+// ondas: 4 componentes em torno da direcao do vento; fase persistente com compensacao no ponto da camera quando a direcao muda
+void seaUpdateWaves(double cgx, double cgz, float dts) {
     Sea& S = gSea;
     const float wl[4] = {46.0f, 27.0f, 15.0f, 8.5f}, am[4] = {0.55f, 0.30f, 0.15f, 0.07f}, off[4] = {0.0f, 0.31f, -0.47f, 0.87f};
     const float th = std::atan2(S.wv, S.wu);
-    ampK = std::fmin(1.6f, std::fmax(0.30f, 0.30f + 0.11f * S.wsp)) * (1.0f + 0.6f * gWx.storm);
+    S.ampK = std::fmin(1.9f, std::fmax(0.45f, 0.45f + 0.13f * S.wsp)) * (1.0f + 0.6f * gWx.storm);
+    const double twoPi = 6.283185307179586;
     for (int i = 0; i < 4; ++i) {
-        const float k = 6.2831853f / wl[i], a = th + off[i];
-        W[i][0] = k * std::cos(a); W[i][1] = k * std::sin(a); W[i][2] = am[i]; W[i][3] = std::sqrt(9.81f * k) * 0.8f;
-        const double ph = double(W[i][0]) * gOx + double(W[i][1]) * gOz - double(W[i][3]) * S.t;
-        Ph[i] = float(std::fmod(ph, 6.283185307179586));
+        const double k = twoPi / double(wl[i]), a = double(th + off[i]);
+        const double nkx = k * std::cos(a), nkz = k * std::sin(a), om = std::sqrt(9.81 * k) * 0.8;
+        if (!S.phInit) S.phi[i] = 0.0;
+        else S.phi[i] += (S.kx[i] - nkx) * cgx + (S.kz[i] - nkz) * cgz;   // a fase no ponto da camera nao muda quando k gira
+        S.phi[i] -= om * double(dts);
+        S.phi[i] = std::fmod(S.phi[i], twoPi);
+        S.kx[i] = nkx; S.kz[i] = nkz;
+        S.W[i][0] = float(nkx); S.W[i][1] = float(nkz); S.W[i][2] = am[i]; S.W[i][3] = float(om);
+        S.Ph[i] = float(std::fmod(S.phi[i] + nkx * gOx + nkz * gOz, twoPi));
     }
-    return true;
+    S.phInit = true;
 }
-void drawSea(const Env& env, const Camera& cam, int tier, float lum, const float deep[3], float warm) {
+// uniformes comuns aos dois programas (mar e rio/lago); devolve false se nao ha o que desenhar
+bool seaBegin(const Env& env, const Camera& cam, int tier, float lum, const float deep[3], float warm, float lat) {
     Sea& S = gSea;
-    if (!S.ok || tier < kTierMid) return;
-    const Uint32 tk = SDL_GetTicks(); const float dts = S.lastTicks ? std::fmin(0.25f, float(tk - S.lastTicks) * 0.001f) : 0.016f; S.lastTicks = tk; S.t += double(dts);
+    if (!S.ok || tier < kTierMid) return false;
+    const Uint32 tk = SDL_GetTicks();
+    const float dts = S.lastTicks ? std::fmin(0.25f, float(tk - S.lastTicks) * 0.001f) : 0.016f; S.lastTicks = tk; S.t += double(dts);
     seaDepthStep(cam);
     S.pres += ((S.anySea ? 1.0f : 0.0f) - S.pres) * std::fmin(1.0f, dts * 0.8f);
-    if (S.pres < 0.02f) return;
-    if (S.tierBuilt != tier) seaBuildMesh(tier);
     const macro::Wind2 wv = macro::windAt(gOx + double(cam.pos[0]), gOz + double(cam.pos[2]));
     if (!S.wInit) { S.wu = wv.u; S.wv = wv.v; S.wsp = std::sqrt(wv.u * wv.u + wv.v * wv.v); S.wInit = true; }
     { const float k = std::fmin(1.0f, dts * 0.15f), sp = std::sqrt(wv.u * wv.u + wv.v * wv.v); const float ux = sp > 0.3f ? wv.u / sp : S.wu, uz = sp > 0.3f ? wv.v / sp : S.wv;
       S.wu += (ux - S.wu) * k; S.wv += (uz - S.wv) * k; const float n = std::sqrt(S.wu * S.wu + S.wv * S.wv); if (n > 1e-4f) { S.wu /= n; S.wv /= n; } S.wsp += (sp - S.wsp) * k; }
-    float W[4][4], Ph[4], aK; seaWaveParams(W, Ph, aK);
-    auto U = [&](const char* n) { return gx.GetUniformLocation(S.prog, n); };
-    gx.UseProgram(S.prog);
+    seaUpdateWaves(gOx + double(cam.pos[0]), gOz + double(cam.pos[2]), dts);
+    (void)lat;
+    return true;
+}
+void seaUniforms(GLuint prog, const Env& env, const Camera& cam, int tier, float lum, const float deep[3], float warm) {
+    Sea& S = gSea;
+    auto U = [&](const char* n) { return gx.GetUniformLocation(prog, n); };
+    gx.UseProgram(prog);
     gx.Uniform2f(U("uCam"), cam.pos[0], cam.pos[2]); gx.Uniform1f(U("uY"), gYoff);
-    gx.Uniform1f(U("uAmpK"), aK); gx.Uniform1f(U("uHigh"), tier >= kTierHigh ? 1.0f : 0.0f);
+    gx.Uniform1f(U("uAmpK"), S.ampK); gx.Uniform1f(U("uHigh"), tier >= kTierHigh ? 1.0f : 0.0f);
     gx.Uniform1f(U("uVtf"), (tier >= kTierHigh && S.vtf) ? 1.0f : 0.0f); gx.Uniform1f(U("uPres"), S.pres);
-    gx.Uniform4f(U("uW0"), W[0][0], W[0][1], W[0][2], W[0][3]); gx.Uniform4f(U("uW1"), W[1][0], W[1][1], W[1][2], W[1][3]);
-    gx.Uniform4f(U("uW2"), W[2][0], W[2][1], W[2][2], W[2][3]);
-    // uW3.w = fase da onda de arrebentacao (anda para a praia): omega*t
-    const float surfPh = float(std::fmod(-0.9 * S.t * 1.0, 6.283185307179586));
-    gx.Uniform4f(U("uW3"), W[3][0], W[3][1], W[3][2], surfPh);
-    gx.Uniform4f(U("uPh"), Ph[0], Ph[1], Ph[2], Ph[3]);
-    const float half = Sea::N * Sea::kCell * 0.5f;
-    gx.Uniform3f(U("uDC"), float(macro::wrapD(S.cGx - gOx)), float(S.cGz - gOz), half);
+    gx.Uniform4f(U("uW0"), S.W[0][0], S.W[0][1], S.W[0][2], S.W[0][3]); gx.Uniform4f(U("uW1"), S.W[1][0], S.W[1][1], S.W[1][2], S.W[1][3]);
+    gx.Uniform4f(U("uW2"), S.W[2][0], S.W[2][1], S.W[2][2], S.W[2][3]);
+    gx.Uniform4f(U("uW3"), S.W[3][0], S.W[3][1], S.W[3][2], float(std::fmod(-0.9 * S.t, 6.283185307179586)));   // .w = fase da arrebentacao (anda para a praia)
+    gx.Uniform4f(U("uPh"), S.Ph[0], S.Ph[1], S.Ph[2], S.Ph[3]);
+    gx.Uniform3f(U("uDC"), float(macro::wrapD(S.cGx - gOx)), float(S.cGz - gOz), Sea::N * Sea::kCell * 0.5f);
     gx.Uniform3f(U("uCam3"), cam.pos[0], cam.pos[1], cam.pos[2]);
-    const bool moon = env.domMoon > 0.5f; const float ly = env.domDir[1];
-    const float lk = smooth(0.02f, 0.22f, ly) * (moon ? 0.5f : 1.0f);
+    const bool moon = env.domMoon > 0.5f; const float lk = smooth(0.02f, 0.22f, env.domDir[1]) * (moon ? 0.5f : 1.0f);
     gx.Uniform3f(U("uLdir"), env.domDir[0], env.domDir[1], env.domDir[2]);
     const float* lc = moon ? env.moon : env.sun;
     gx.Uniform3f(U("uLcol"), lc[0] * lk, lc[1] * lk, lc[2] * lk);
@@ -8120,19 +8203,27 @@ void drawSea(const Env& env, const Camera& cam, int tier, float lum, const float
     gx.Uniform3f(U("uDeep"), deep[0], deep[1], deep[2]);
     const float kk = 0.25f + 0.9f * lum;
     gx.Uniform3f(U("uShal"), lerp(0.10f, 0.16f, warm) * kk, lerp(0.36f, 0.58f, warm) * kk, lerp(0.36f, 0.52f, warm) * kk);
-    gx.Uniform1f(U("uAmb"), std::fmin(1.0f, lum)); gx.Uniform1f(U("uTime"), float(std::fmod(S.t, 3600.0)));
+    gx.Uniform3f(U("uRiv"), 0.075f * kk, 0.25f * kk, 0.235f * kk);
+    gx.Uniform1f(U("uAmb"), std::fmin(1.0f, lum)); gx.Uniform1f(U("uTime"), float(S.t));
     gx.Uniform2f(U("uWdir"), S.wu, S.wv);
     gx.Uniform1i(U("uNrm"), 0); gx.Uniform1i(U("uDepth"), 1);
     gx.ActiveTexture(kTex0 + 1); glBindTexture(GL_TEXTURE_2D, S.depTex);
     gx.ActiveTexture(kTex0 + 0); glBindTexture(GL_TEXTURE_2D, S.nrmTex);
     glEnable(GL_TEXTURE_2D);
+}
+void seaEnd() {
+    gx.ActiveTexture(kTex0 + 1); glBindTexture(GL_TEXTURE_2D, 0);
+    gx.ActiveTexture(kTex0 + 0); glBindTexture(GL_TEXTURE_2D, 0); glDisable(GL_TEXTURE_2D);
+    gx.UseProgram(0);
+}
+void drawSeaMesh() {
+    Sea& S = gSea;
+    if (S.pres < 0.02f) return;
+    if (S.tierBuilt != gTierNow) seaBuildMesh(gTierNow);
     glEnableClientState(GL_VERTEX_ARRAY);
     if (S.bufOk) { pBindBuf(0x8892, S.vbo); pBindBuf(0x8893, S.ibo); glVertexPointer(2, GL_FLOAT, 0, nullptr); glDrawElements(GL_TRIANGLES, S.nIdx, GL_UNSIGNED_SHORT, nullptr); pBindBuf(0x8892, 0); pBindBuf(0x8893, 0); }
     else { glVertexPointer(2, GL_FLOAT, 0, S.vtx.data()); glDrawElements(GL_TRIANGLES, S.nIdx, GL_UNSIGNED_SHORT, S.idx.data()); }
     glDisableClientState(GL_VERTEX_ARRAY);
-    gx.ActiveTexture(kTex0 + 1); glBindTexture(GL_TEXTURE_2D, 0);
-    gx.ActiveTexture(kTex0 + 0); glBindTexture(GL_TEXTURE_2D, 0); glDisable(GL_TEXTURE_2D);
-    gx.UseProgram(0);
 }
 
 void drawWater(const Env& env, const Camera& cam) {
@@ -8142,18 +8233,30 @@ void drawWater(const Env& env, const Camera& cam) {
     const float lum = std::fmin(1.0f, (env.sky[0] + env.sky[1] + env.sky[2]) / 3.0f / 0.77f);
     const double lat = 90.0 - 180.0 * (macro::wrapX(0) * 0.0 + gOz + double(cam.pos[2])) / macro::kWorldH;
     const float warm = smooth(38.0f, 14.0f, float(std::fabs(lat)));   // mares quentes: verde-turquesa (recifes de coral)
-    const float deep[3] = {lerp(0.03f, 0.05f, warm) * (0.25f + 0.9f * lum), lerp(0.13f, 0.36f, warm) * (0.25f + 0.9f * lum), lerp(0.20f, 0.36f, warm) * (0.25f + 0.9f * lum)};
+    const float kk = 0.25f + 0.9f * lum;
+    const float deep[3] = {lerp(0.03f, 0.05f, warm) * kk, lerp(0.13f, 0.36f, warm) * kk, lerp(0.20f, 0.36f, warm) * kk};
+    const float riv[3] = {0.075f * kk, 0.25f * kk, 0.235f * kk};
+    const bool seaOn = gShaderOK && gSea.ok && gSea.prog && seaBegin(env, cam, gTierNow, lum, deep, warm, float(lat));
+    const float pres = seaOn ? gSea.pres : 0.0f;
+    // v0.23.0: UMA formula de cor para o mar plano, rios e lagos (a mesma do fragment shader: Fresnel entre o corpo d'agua e o ceu + bruma exponencial)
+    auto wcol = [&](float dist, float cv, const float body[3], float o[3]) {
+        const float fr = 0.03f + 0.97f * std::pow(1.0f - cv, 5.0f), m = std::fmin(1.0f, std::fmax(0.0f, fr * 0.85f + 0.10f)), sq = std::sqrt(std::fmax(0.0f, cv));
+        const float hz = 0.8f * (1.0f - std::exp(-dist * 0.00018f));
+        for (int q = 0; q < 3; ++q) { const float refl = lerp(env.sky[q], env.zenith[q], sq); o[q] = lerp(lerp(body[q], refl, m), env.sky[q], hz); }
+    };
     static float vx[NR * (NS + 1)][2], vc[NR * (NS + 1)][4];
     for (int r = 0; r < NR; ++r) {
         const float rad = kR[r];
         const float dist = std::sqrt(rad * rad + hy * hy), cv = hy / dist;
-        const float f = 0.10f + 0.90f * std::pow(1.0f - cv, 4.0f);
-        const float a = lerp(0.60f, 1.0f, f);
+        float c3[3]; wcol(dist, cv, deep, c3);
+        const float hz = 0.8f * (1.0f - std::exp(-dist * 0.00018f));
+        // com as ondas ativas o mar plano so aparece alem da malha (borda dissolvida de 250 a 400 m); sem ondas: como antes
+        const float a = lerp(0.82f, 1.0f, hz) * lerp(1.0f - pres, 1.0f, smooth(250.0f, 400.0f, rad));
         for (int k = 0; k <= NS; ++k) {
             const float ang = 2.0f * kPi * float(k % NS) / float(NS);
             const int i = r * (NS + 1) + k;
             vx[i][0] = cam.pos[0] + rad * std::cos(ang); vx[i][1] = cam.pos[2] + rad * std::sin(ang);
-            vc[i][0] = lerp(deep[0], env.sky[0], f); vc[i][1] = lerp(deep[1], env.sky[1], f); vc[i][2] = lerp(deep[2], env.sky[2], f); vc[i][3] = a;
+            vc[i][0] = c3[0]; vc[i][1] = c3[1]; vc[i][2] = c3[2]; vc[i][3] = a;
         }
     }
     glDisable(GL_LIGHTING); glDisable(GL_FOG); glDisable(GL_TEXTURE_2D);
@@ -8167,30 +8270,49 @@ void drawWater(const Env& env, const Camera& cam) {
             for (int t = 0; t < 6; ++t) { glColor4f(vc[q[t]][0], vc[q[t]][1], vc[q[t]][2], vc[q[t]][3]); glVertex3f(vx[q[t]][0], gYoff, vx[q[t]][1]); }
         }
     glEnd();
-    drawSea(env, cam, gTierNow, lum, deep, warm);   // v0.23.0: ondas (Media/Alta)
-    glDisable(GL_LIGHTING); glDisable(GL_FOG); glDisable(GL_TEXTURE_2D); glEnable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    // v0.22.6: rios e lagos (malhas da janela): cor = fundo escuro misturado ao ceu por Fresnel barato + bruma com a distancia; os rios ganham um brilho que corre
+    if (seaOn) {   // mar com ondas (Media/Alta)
+        seaUniforms(gSea.prog, env, cam, gTierNow, lum, deep, warm);
+        drawSeaMesh();
+        seaEnd();
+        glDisable(GL_LIGHTING); glDisable(GL_FOG); glEnable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    }
+    // rios e lagos: Media/Alta com o MESMO shader do mar (foz continua, correnteza pelo leito); Baixa: mesma formula de cor no pipeline fixo
     if (!gWaterRiv.empty() || !gWaterLake.empty()) {
-        const float base[3] = {0.055f * (0.25f + 0.9f * lum), 0.21f * (0.25f + 0.9f * lum), 0.22f * (0.25f + 0.9f * lum)};
-        const float tm = float(SDL_GetTicks()) * 0.001f;
-        auto col = [&](float x, float y, float z, float shim) {
-            const float dx = cam.pos[0] - x, dz = cam.pos[2] - z, dy = std::fmax(cam.pos[1] - y, 0.3f);
-            const float dist = std::sqrt(dx * dx + dz * dz + dy * dy), cv = dy / dist;
-            const float oc = (1.0f - cv) * (1.0f - cv); float f = 0.12f + 0.55f * oc * oc;
-            f = f + (1.0f - f) * 0.8f * (1.0f - std::exp(-dist * 0.00018f));   // bruma como a do relevo (exponencial), nao total: o rio distante continua visivel
-            const float k = 1.0f + shim;
-            glColor4f(lerp(base[0] * k, env.sky[0], f), lerp(base[1] * k, env.sky[1], f), lerp(base[2] * k, env.sky[2], f), lerp(0.88f, 1.0f, f));
-        };
-        glBegin(GL_TRIANGLES);
-        for (size_t q = 0; q + 2 < gWaterRiv.size(); q += 3) {
-            col(gWaterRiv[q], gWaterRiv[q + 1], gWaterRiv[q + 2], 0.07f * std::sin(gWaterRiv[q] * 0.45f + gWaterRiv[q + 2] * 0.37f - tm * 1.6f));
-            glVertex3f(gWaterRiv[q], gWaterRiv[q + 1], gWaterRiv[q + 2]);
+        if (seaOn) {
+            seaUniforms(gSea.progR, env, cam, gTierNow, lum, deep, warm);
+            glBegin(GL_TRIANGLES);
+            for (size_t q = 0, a = 0; q + 2 < gWaterRiv.size(); q += 3, a += 3) {
+                if (a + 2 < gWaterRivA.size()) glTexCoord2f(gWaterRivA[a] * gWaterRivA[a + 2], gWaterRivA[a + 1] * gWaterRivA[a + 2]); else glTexCoord2f(0.0f, 0.0f);   // velocidade = direcao do leito x m/s
+                glVertex3f(gWaterRiv[q], gWaterRiv[q + 1], gWaterRiv[q + 2]);
+            }
+            glTexCoord2f(0.0f, 0.0f);
+            for (size_t q = 0; q + 2 < gWaterLake.size(); q += 3) glVertex3f(gWaterLake[q], gWaterLake[q + 1], gWaterLake[q + 2]);
+            glEnd();
+            seaEnd();
+        } else {
+            const float tm = float(SDL_GetTicks()) * 0.001f;
+            auto col = [&](float x, float y, float z, float fx, float fz, float sp) {
+                const float dx = cam.pos[0] - x, dz = cam.pos[2] - z, dy = std::fmax(cam.pos[1] - y, 0.3f);
+                const float dist = std::sqrt(dx * dx + dz * dz + dy * dy), cv = dy / dist;
+                const float rt = smooth(0.25f, 3.0f, y - gYoff);   // 0 na foz (cor do mar), 1 no rio/lago
+                float body[3]; for (int q = 0; q < 3; ++q) body[q] = lerp(deep[q], riv[q], rt);
+                float c3[3]; wcol(dist, cv, body, c3);
+                const float shim = 1.0f + 0.06f * rt * std::sin((x * fx + z * fz) * 0.35f - tm * sp * 0.9f);   // brilho que corre no sentido do leito
+                const float hz = 0.8f * (1.0f - std::exp(-dist * 0.00018f));
+                glColor4f(c3[0] * shim, c3[1] * shim, c3[2] * shim, lerp(0.88f, 1.0f, hz));
+            };
+            glBegin(GL_TRIANGLES);
+            for (size_t q = 0, a = 0; q + 2 < gWaterRiv.size(); q += 3, a += 3) {
+                const bool hv = a + 2 < gWaterRivA.size();
+                col(gWaterRiv[q], gWaterRiv[q + 1], gWaterRiv[q + 2], hv ? gWaterRivA[a] : 0.0f, hv ? gWaterRivA[a + 1] : 0.0f, hv ? gWaterRivA[a + 2] : 0.0f);
+                glVertex3f(gWaterRiv[q], gWaterRiv[q + 1], gWaterRiv[q + 2]);
+            }
+            for (size_t q = 0; q + 2 < gWaterLake.size(); q += 3) {
+                col(gWaterLake[q], gWaterLake[q + 1], gWaterLake[q + 2], 0.0f, 0.0f, 0.0f);
+                glVertex3f(gWaterLake[q], gWaterLake[q + 1], gWaterLake[q + 2]);
+            }
+            glEnd();
         }
-        for (size_t q = 0; q + 2 < gWaterLake.size(); q += 3) {
-            col(gWaterLake[q], gWaterLake[q + 1], gWaterLake[q + 2], 0.04f * std::sin(gWaterLake[q] * 0.21f + gWaterLake[q + 2] * 0.17f + tm * 0.8f));
-            glVertex3f(gWaterLake[q], gWaterLake[q + 1], gWaterLake[q + 2]);
-        }
-        glEnd();
     }
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
@@ -8630,7 +8752,7 @@ void deltaLoad() {
 // conjunto, entao o codigo de geracao continua escrevendo nos mesmos globais e o mundo visivel nunca e tocado. Quando tudo esta pronto, uma
 // unica troca (origem flutuante: o jogador/camera/bots/itens sao deslocados pela diferenca das origens, multiplo de 2 m) poe o mundo novo no ar.
 // Texturas (lightmap, cascatas de sombra) so sobem a GPU nessa troca.
-#define WS_FIELDS(X) X(gOx) X(gOz) X(gYoff) X(gWinCave) X(gHeight) X(gSnow) X(gDry) X(gGroundCol) X(gInfraW) X(gInfraClr) X(gWaterY) X(gWaterRiv) X(gWaterLake) X(gEco) X(gTrees) X(gTGStart) X(gTGIdx) \
+#define WS_FIELDS(X) X(gOx) X(gOz) X(gYoff) X(gWinCave) X(gHeight) X(gSnow) X(gDry) X(gGroundCol) X(gInfraW) X(gInfraClr) X(gWaterY) X(gWaterRiv) X(gWaterRivA) X(gWaterFl) X(gWaterLake) X(gEco) X(gTrees) X(gTGStart) X(gTGIdx) \
     X(gShrubs) X(gGrass) X(gHA) X(gHB) X(gCf) X(gCb) X(gLmRGBA) X(gHole) X(gMoundV) X(gTorches) X(gGround) X(gFar) X(gCaveChunks) X(gCaveSil) \
     X(gSilLo) X(gSilHi) X(gSite) X(gCaveL) X(gMouth) X(gHallTorch) X(gJob) X(gTS) X(gBots) X(gListPropLit) X(gPropLitSig) X(gFarMode) X(gFarSeed)
 #define X(n) using WSType_##n = std::remove_reference_t<decltype(n)>;

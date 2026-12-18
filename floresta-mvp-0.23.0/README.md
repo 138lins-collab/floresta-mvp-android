@@ -424,3 +424,11 @@ Arvore morta, Sumauma, Acacia, Baoba, Cipreste de brejo (com sapopema e "joelhos
 - **Costa**: campo de profundidade 96x96 (4 m, +-192 m) montado em fatias a partir de `terrainH`; na Alta (com leitura de textura no vertex shader) uma onda de arrebentacao com fase = profundidade (cristas paralelas a costa), que anda para a praia, empina, empurra para frente e se dissipa na areia; espuma na linha da agua e nas cristas.
 - **Luz**: Fresnel, reflexo do ceu (mistura horizonte/zenite), Blinn-Phong do sol ou lua dominante, 2 camadas de micro-ondulacao (normal map procedural 64x64) deslizando com o vento, cor por profundidade (turquesa tropical a azul frio), bruma como a dos rios.
 - **Ainda nao feito**: correntes oceanicas, particulas de spray, correnteza/espuma dos rios, flutuacao no jogo, anel de transicao de 1 km, medicoes de desempenho.
+
+## 0.23.0 - correcoes da agua (relatorio de auditoria)
+- **Agua unificada**: rios e lagos (Media/Alta) passam a usar o MESMO fragment shader do mar (cor por profundidade, Fresnel, reflexo, brilho, bruma). Na foz o rio nao tem mais cor/contorno proprio: o nivel d'agua do rio ao se aproximar do nivel do mar (0,25 a 3 m) faz a superficie descer ao nivel do mar, ganhar as ondas e a cor do mar (`vRt`). Baixa: o mar plano, os rios e os lagos usam a mesma formula de cor no pipeline fixo.
+- **Plano de reserva**: o mar plano antigo so aparece alem da malha com ondas (borda dissolvida de 250 a 400 m, proporcional a presenca das ondas), sem dupla mistura.
+- **Correnteza pelo leito**: cada vertice do rio leva a direcao do segmento mais proximo (nascente -> foz) e a velocidade (mais rapida em trechos estreitos); a micro-ondulacao e arrastada nesse sentido (substitui a diagonal fixa X/Z). Fitas distantes tambem. Espuma em corredeiras (rio rapido).
+- **Fase das ondas sem saltos**: a fase por onda e um estado persistente; quando o vento gira, a fase e compensada no ponto do jogador.
+- **Arrebentacao por distancia**: a textura de profundidade ganhou um canal de distancia a costa (transformada de distancia 3-4); as cristas tem espacamento fixo (~26 m) e a altura vem da profundidade. Espuma da praia com largura que oscila; bordas de espuma suavizadas.
+- Diagnostico visual (relatorio): pendente testar movimento continuo (fase/vento variavel) e medir desempenho na Celeron.

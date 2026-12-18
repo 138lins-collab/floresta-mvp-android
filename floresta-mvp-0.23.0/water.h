@@ -70,6 +70,7 @@ struct Water {
     float lc = 0.0f, lL = 0.0f, lD = 0.0f;     // lago: cobertura 0..1, nivel, profundidade maxima
     float ford = 0.0f;                         // 0..1: trecho de vau (leito alto, atravessavel)
     float soil = 0.5f;                         // profundidade de solo local 0..1 (vale mais largo/fundo onde o solo e profundo)
+    float fx = 0.0f, fz = 0.0f, sp = 0.0f;     // v0.23.0: rio: direcao da correnteza (unitaria, rio abaixo = sentido do leito) e velocidade (m/s)
 };
 
 // largura da margem (m) alem do leito: berma de lama; alcance maximo do vale a partir do eixo
@@ -151,6 +152,12 @@ inline Water water(double gx, double gz) {
                 w.rhw = gW.vhw[bs] + (gW.vhw[bs + 1] - gW.vhw[bs]) * bt;
                 w.rW = gW.vlev[bs] + (gW.vlev[bs + 1] - gW.vlev[bs]) * bt;
                 w.soil = soilAt(gx, gz);
+                {   // correnteza: segue o leito (segmento mais proximo, sentido nascente -> foz); mais rapida em trechos estreitos
+                    const float sdx = float(wrapD(double(gW.vx[bs + 1]) - double(gW.vx[bs]))), sdz = gW.vz[bs + 1] - gW.vz[bs];
+                    const float sl = std::sqrt(sdx * sdx + sdz * sdz);
+                    if (sl > 1e-3f) { w.fx = sdx / sl; w.fz = sdz / sl; }
+                    w.sp = std::fmin(5.0f, std::fmax(0.8f, 0.7f + 9.0f / std::sqrt(std::fmax(w.rhw, 4.0f))));
+                }
             }
         }
     }
