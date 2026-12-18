@@ -1576,7 +1576,7 @@ void buildWaterMesh() {
                 const float az2[4] = {A.z + A.nz * A.h, A.z - A.nz * A.h, B.z + B.nz * B.h, B.z - B.nz * B.h};
                 const float ay[4] = {A.y, A.y, B.y, B.y};
                 bool inside = true;
-                for (int q = 0; q < 4; ++q) if (std::fabs(ax2[q]) > kWorldHalf || std::fabs(az2[q]) > kWorldHalf) inside = false;
+                for (int q = 0; q < 4; ++q) if (std::fabs(ax2[q]) > kWorldHalf - 20.0f || std::fabs(az2[q]) > kWorldHalf - 20.0f) inside = false;   // v0.23.0: a fita invade 20 m a janela (sem fresta de rio na costura)
                 if (inside) continue;   // coberto pela malha fina
                 const int o[6] = {0, 2, 1, 1, 2, 3};
                 for (int t = 0; t < 6; ++t) {
@@ -2182,33 +2182,115 @@ void farColor(float h, float ny, float v, float out[3], float x, float z, float 
     }
 }
 
+// v0.23.0 (Rel.03): variacao de brilho do chao distante por ruido SUAVE em coordenadas globais (antes: hash por celula = "quadriculado" que
+// muda de escala a cada anel). Amplitude some com a distancia, entao nao ha degrau de cor entre aneis nem na borda da janela.
+float farVar(float x, float z) {
+    const double gx = gOx + double(x) + 4.0e6, gz = gOz + double(z) + 4.0e6;
+    const double fx = gx / 48.0, fz = gz / 48.0;
+    const int ix = int(std::floor(fx)), iz = int(std::floor(fz));
+    const float tx = smooth(0.0f, 1.0f, float(fx - ix)), tz = smooth(0.0f, 1.0f, float(fz - iz));
+    const float n = lerp(lerp(hashF(ix, iz, 77u), hashF(ix + 1, iz, 77u), tx), lerp(hashF(ix, iz + 1, 77u), hashF(ix + 1, iz + 1, 77u), tx), tz);
+    const float m = std::fmax(std::fabs(x), std::fabs(z));
+    return 1.0f + (n - 0.5f) * 0.20f * (1.0f - smooth(600.0f, 6000.0f, m));
+}
+
+// emite um vertice da malha distante (posicao, normal por gradiente, cor)
+float addFarVertex(float x, float z, float hOverride, float c, float cellC, float& ymin, float& ymax) {
+    const float h = hOverride > -1e8f ? hOverride : terrainH(x, z);
+    float gx = terrainH(x - c, z) - terrainH(x + c, z);
+    float gz = terrainH(x, z - c) - terrainH(x, z + c);
+    float gy = 2.0f * c;
+    const float il = 1.0f / std::sqrt(gx * gx + gy * gy + gz * gz);
+    gx *= il; gy *= il; gz *= il;
+    float rgb[3];
+    farColor(h, gy, farVar(x, z), rgb, x, z, cellC);
+    ymin = std::fmin(ymin, h); ymax = std::fmax(ymax, h);
+    gFar.pos.insert(gFar.pos.end(), {x, h, z});
+    gFar.nrm.insert(gFar.nrm.end(), {gx, gy, gz});
+    gFar.col.insert(gFar.col.end(), {rgb[0], rgb[1], rgb[2]});
+    return h;
+}
+
 void addFarGrid(float x0, float z0, float x1, float z1, int nx, int nz, float c) {
     const uint32_t base = uint32_t(gFar.pos.size() / 3);
     const size_t idx0 = gFar.idx.size();
     float ymin = 1e9f, ymax = -1e9f;
     const int vx = nx + 1;
-    for (int j = 0; j <= nz; ++j) {
-        for (int i = 0; i <= nx; ++i) {
-            const float x = lerp(x0, x1, float(i) / float(nx));
-            const float z = lerp(z0, z1, float(j) / float(nz));
-            const float h = terrainH(x, z);
-            float gx = terrainH(x - c, z) - terrainH(x + c, z);
-            float gz = terrainH(x, z - c) - terrainH(x, z + c);
-            float gy = 2.0f * c;
-            const float il = 1.0f / std::sqrt(gx * gx + gy * gy + gz * gz);
-            gx *= il; gy *= il; gz *= il;
-            float rgb[3];
-            farColor(h, gy, 0.90f + 0.20f * hashF(int(std::floor(x / c)), int(std::floor(z / c)), 77u), rgb, x, z, c);
-            ymin = std::fmin(ymin, h); ymax = std::fmax(ymax, h);
-            gFar.pos.insert(gFar.pos.end(), {x, h, z});
-            gFar.nrm.insert(gFar.nrm.end(), {gx, gy, gz});
-            gFar.col.insert(gFar.col.end(), {rgb[0], rgb[1], rgb[2]});
-        }
+    std::vector<float> hv(size_t(vx) * size_t(nz + 1));
+    const float sx = (x1 - x0) / float(nx), sz = (z1 - z0) / float(nz);
+    for (int j = 0; j <= nz; ++j)
+        for (int i = 0; i <= nx; ++i)
+            hv[size_t(j) * vx + i] = addFarVertex(x0 + sx * float(i), z0 + sz * float(j), -1e9f, c, c, ymin, ymax);
+    // ---- LOD adaptativo (v0.23.0): nivel 0..2 por celula (1x, 2x, 4x). Mais detalhe onde ha rio/lago/costa e onde o relevo e "complexo" (cristas: preserva a silhueta);
+    // o perimetro do bloco nunca e refinado (as bordas entre aneis seguem como antes, com saias). Diferenca maxima de 1 nivel entre vizinhas;
+    // nas bordas com vizinha mais grossa os vertices extras recebem a altura interpolada dela (costura sem fresta; transicao gradual celula a celula).
+    float Rr = 16.0f * c; int ringK = 0; while (Rr > kWorldHalf * 1.5f) { Rr *= 0.5f; ++ringK; }
+    std::vector<uint8_t> lv(size_t(nx) * size_t(nz), 0);
+    if (!std::getenv("FL_NOLOD")) {
+        for (int j = 1; j < nz - 1; ++j)
+            for (int i = 1; i < nx - 1; ++i) {
+                const float h00 = hv[size_t(j) * vx + i], h10 = hv[size_t(j) * vx + i + 1], h01 = hv[size_t(j + 1) * vx + i], h11 = hv[size_t(j + 1) * vx + i + 1];
+                const float cx = x0 + sx * (float(i) + 0.5f), cz = z0 + sz * (float(j) + 0.5f);
+                const float hc = terrainH(cx, cz);
+                const float curv = std::fabs(hc - 0.25f * (h00 + h10 + h01 + h11));
+                const float mn = std::fmin(std::fmin(h00, h10), std::fmin(h01, h11)), mx = std::fmax(std::fmax(h00, h10), std::fmax(h01, h11));
+                bool wet = std::fmin(mn, hc) < gYoff + 0.6f && std::fmax(mx, hc) > gYoff - 0.6f;   // costa dentro da celula
+                if (!wet && macro::gW.ok && (ringK <= 6)) {
+                    const float px[5] = {0.0f, -0.5f, 0.5f, -0.5f, 0.5f}, pz[5] = {0.0f, -0.5f, -0.5f, 0.5f, 0.5f};
+                    for (int q = 0; q < 5 && !wet; ++q) {
+                        const macro::Water w = macro::water(gOx + double(cx + px[q] * sx), gOz + double(cz + pz[q] * sz));
+                        if (w.fade < 0.5f) continue;
+                        if (w.anyR && w.rd < w.rhw + macro::bankW(w.rhw) + 1.3f * c) wet = true;
+                        if (w.anyL && w.lc > 0.05f) wet = true;
+                    }
+                }
+                int L = 0;
+                if (wet) L = ringK <= 3 ? 2 : 1;
+                if (curv > 0.10f * c) L = std::max(L, 1);
+                if (curv > 0.35f * c && ringK <= 5) L = 2;
+                lv[size_t(j) * nx + i] = uint8_t(L);
+            }
+        for (int pass = 0; pass < 2; ++pass)
+            for (int j = 1; j < nz - 1; ++j)
+                for (int i = 1; i < nx - 1; ++i) {
+                    int m = lv[size_t(j) * nx + i];
+                    m = std::max(m, int(lv[size_t(j) * nx + i - 1]) - 1); m = std::max(m, int(lv[size_t(j) * nx + i + 1]) - 1);
+                    m = std::max(m, int(lv[size_t(j - 1) * nx + i]) - 1); m = std::max(m, int(lv[size_t(j + 1) * nx + i]) - 1);
+                    if (i == 1 || j == 1 || i == nx - 2 || j == nz - 2) { if (m > 0) m = 0; }   // celulas junto ao perimetro ficam no nivel base
+                    lv[size_t(j) * nx + i] = uint8_t(m);
+                }
     }
     for (int j = 0; j < nz; ++j) {
         for (int i = 0; i < nx; ++i) {
+            const int L = lv[size_t(j) * nx + i];
             const uint32_t a = base + uint32_t(j * vx + i), b = a + 1, d = a + uint32_t(vx), e = d + 1;
-            gFar.idx.insert(gFar.idx.end(), {a, d, b, b, d, e});
+            if (L == 0) { gFar.idx.insert(gFar.idx.end(), {a, d, b, b, d, e}); continue; }
+            const int n = 1 << L; const float cl = c / float(n);
+            const float cxa = x0 + sx * float(i), cza = z0 + sz * float(j);
+            const uint32_t fb = uint32_t(gFar.pos.size() / 3);
+            const int nbL[4] = {int(lv[size_t(j) * nx + i - 1]), int(lv[size_t(j) * nx + i + 1]), int(lv[size_t(j - 1) * nx + i]), int(lv[size_t(j + 1) * nx + i])};   // -x, +x, -z, +z
+            for (int bb = 0; bb <= n; ++bb)
+                for (int aa = 0; aa <= n; ++aa) {
+                    const float tu = float(aa) / float(n), tv = float(bb) / float(n);
+                    float hO = -1e9f;
+                    // aresta compartilhada com vizinha mais grossa: altura = linear nos segmentos dela
+                    int edge = -1; float t = 0.0f;
+                    if (aa == 0 && nbL[0] < L) { edge = 0; t = tv; } else if (aa == n && nbL[1] < L) { edge = 1; t = tv; }
+                    else if (bb == 0 && nbL[2] < L) { edge = 2; t = tu; } else if (bb == n && nbL[3] < L) { edge = 3; t = tu; }
+                    if (edge >= 0) {
+                        const int nn = 1 << nbL[edge]; const float ts = t * float(nn); const int sg = std::min(nn - 1, int(ts)); const float u = ts - float(sg);
+                        const float qa = float(sg) / float(nn), qb = float(sg + 1) / float(nn);
+                        auto P = [&](float q, float& px, float& pz) { if (edge < 2) { px = cxa + (edge == 1 ? sx : 0.0f); pz = cza + sz * q; } else { px = cxa + sx * q; pz = cza + (edge == 3 ? sz : 0.0f); } };
+                        float ax, az, bx, bz; P(qa, ax, az); P(qb, bx, bz);
+                        hO = lerp(terrainH(ax, az), terrainH(bx, bz), u);
+                    }
+                    addFarVertex(cxa + sx * tu, cza + sz * tv, hO, cl, cl, ymin, ymax);
+                }
+            for (int bb = 0; bb < n; ++bb)
+                for (int aa = 0; aa < n; ++aa) {
+                    const uint32_t q0 = fb + uint32_t(bb * (n + 1) + aa), q1 = q0 + 1, q2 = q0 + uint32_t(n + 1), q3 = q2 + 1;
+                    gFar.idx.insert(gFar.idx.end(), {q0, q2, q1, q1, q2, q3});
+                }
         }
     }
     // saias: duplicam o perimetro mais embaixo para tapar as frestas entre aneis de resolucao diferente
@@ -2252,6 +2334,7 @@ bool buildFarMesh(int& cur, bool all) {
         else if (side == 2) addFarGrid( a, -a,  b,  a, kRingCells, ns, c);   // +X
         else addFarGrid(-b, -a, -a,  a, kRingCells, ns, c);   // -X
     }
+    if (std::getenv("FL_LODDBG")) std::fprintf(stderr, "FARMESH: %zu triangulos, %zu vertices\n", gFar.idx.size() / 3, gFar.pos.size() / 3);
     return true;
 }
 
@@ -8257,7 +8340,7 @@ bool seaBegin(const Env& env, const Camera& cam, int tier, float lum, const floa
         switch (Lb.biome) {
             case 15: { const float a[3] = {0.075f, 0.095f, 0.045f}, b[3] = {0.14f, 0.15f, 0.07f}; std::memcpy(tr, a, sizeof tr); std::memcpy(ts, b, sizeof ts); tu = 0.95f; break; }   // pantano: escuro, turvo, verde-lama
             case 8: case 7: case 6: { const float a[3] = {0.11f, 0.13f, 0.06f}, b[3] = {0.20f, 0.21f, 0.10f}; std::memcpy(tr, a, sizeof tr); std::memcpy(ts, b, sizeof ts); tu = 0.70f; break; }   // tropical: amarronzado
-            case 10: case 12: case 14: case 11: { const float a[3] = {0.16f, 0.16f, 0.09f}, b[3] = {0.27f, 0.25f, 0.14f}; std::memcpy(tr, a, sizeof tr); std::memcpy(ts, b, sizeof ts); tu = 0.65f; break; }   // seco: barrento
+            case 10: case 12: case 14: case 11: { const float a[3] = {0.27f, 0.25f, 0.15f}, b[3] = {0.38f, 0.34f, 0.20f}; std::memcpy(tr, a, sizeof tr); std::memcpy(ts, b, sizeof ts); tu = 0.65f; break; }   // seco: barrento
             case 1: case 2: case 3: case 13: { const float a[3] = {0.06f, 0.16f, 0.21f}, b[3] = {0.12f, 0.26f, 0.30f}; std::memcpy(tr, a, sizeof tr); std::memcpy(ts, b, sizeof ts); tu = 0.15f; break; }   // frio: limpo, azul-ardosia
             default: break;
         }

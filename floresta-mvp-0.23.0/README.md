@@ -453,3 +453,12 @@ Arvore morta, Sumauma, Acacia, Baoba, Cipreste de brejo (com sapopema e "joelhos
 - Rios muito distantes (representação simplificada/máscara subpixel) e lagos distantes: NÃO alterados.
 - Classes de praia aberta/enseada/baía só pela exposição existente; Média continua com profundidade/exposição padrão nos vértices.
 - Sem medição de FPS/p95/RAM (só renderização por software); sem teste de movimento contínuo; .exe não verificado.
+
+## 0.23.0 — LOD global (lista do Relatório 03, item 1)
+- **LOD adaptativo** da malha distante (`addFarGrid`): cada célula do anel tem nível 0..2 (1×, 2×, 4× subdivisões). Refina onde há rio, lago ou costa (nível 2 até ~1,6 km, 1 além) e onde a curvatura do relevo é alta (cristas: preserva a silhueta). Perímetro dos blocos nunca é refinado; diferença máxima de 1 nível entre vizinhas.
+- **Costura/sem buracos:** nas arestas com vizinha mais grossa os vértices extras recebem a altura interpolada linear dela (sem T-junction aberta); entre anéis seguem as saias. Transição de detalhe gradual célula a célula (geomorph espacial, não temporal).
+- **Rios distantes:** vale escavado até 2,5–6 km, largo o bastante para a célula (ver seção anterior); fitas d'água invadem 20 m a janela; células refinadas junto aos rios.
+- **Cor/textura:** variação de brilho do chão distante por ruído suave global (sem quadriculado por célula, some com a distância); estradas pintadas com a célula real (mais contínuas nas refinadas).
+- Custo: +~67 % de triângulos na malha distante no teste de Thalara (57 k → 96 k). `FL_NOLOD=1` desliga; `FL_LODDBG=1` imprime contagem.
+### Não feito / não verificado
+- Geomorphing temporal (interpolação animada entre níveis) NÃO feito; a janela quadrada de 400 m não foi tratada além da suavização de cor; rios muito distantes simplificados e lagos distantes não alterados; sem medição em Celeron.
