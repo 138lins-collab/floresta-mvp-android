@@ -160,6 +160,13 @@ int main() {
     for (int j = 0; j < macro::kH; ++j) for (int i = 0; i < macro::kW; ++i) ++cnt[macro::biomeCell(i, j)];
     for (int b = 0; b < macro::kBiomes; ++b) std::printf("  %-34s %7d celulas\n", macro::kBiome[b].name, cnt[b]);
     std::printf("mundo: %.0f x %.0f km, celula %.2f km; %d cavernas, %d cidades, %d reinos\n", macro::kWorldW / 1000, macro::kWorldH / 1000, macro::kCell / 1000, macrodata::kCaves, macrodata::kCities, macrodata::kKingdoms);
+    {   // v0.22.6: campo de vento do mapa de ventos
+        double sum = 0; float mx = 0; int n = 0;
+        for (double gz = 50000; gz < macro::kWorldH; gz += 97000) for (double gx = 0; gx < macro::kWorldW; gx += 91000) { const macro::Wind2 w = macro::windAt(gx, gz); const float sp = std::sqrt(w.u * w.u + w.v * w.v); sum += sp; mx = std::fmax(mx, sp); ++n; }
+        const macro::Wind2 a = macro::windAt(1000.0, 1.0e6), b = macro::windAt(1000.0 + macro::kWorldW, 1.0e6);
+        std::printf("vento: media %.1f m/s, max %.1f; periodico x: %s\n", sum / n, mx, (std::fabs(a.u - b.u) < 1e-3f) ? "sim" : "NAO");
+        if (!(sum / n > 1.5 && sum / n < 9.0 && mx <= 14.5f) || std::fabs(a.u - b.u) >= 1e-3f) { std::printf("FALHA: vento\n"); ++fails; }
+    }
     std::printf(fails ? "MACROTEST: %d FALHAS\n" : "MACROTEST: ok\n", fails);
     return fails ? 1 : 0;
 }

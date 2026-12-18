@@ -413,3 +413,7 @@ Arvore morta, Sumauma, Acacia, Baoba, Cipreste de brejo (com sapopema e "joelhos
 - **Sem canyons**: o nivel d'agua nunca fica mais que 36 m + 0,5*meia-largura abaixo da crista local do caminho; onde o caminho do mapa cruza um espigao o rio sobe e forma uma passagem. A encosta do vale tem declive maximo (0,25..0,42): o terreno so e rebaixado ate um "teto" que sobe com a distancia da margem, entao o vale alarga o quanto precisar (alcance do indice 520 m).
 - **Profundidade de solo** (`soil_data.h`, grade 256x128, 45 KB; `tools/gen_soil.py`): solo fundo = vale mais manso/largo, leito mais fundo e lagos mais fundos; solo raso = encosta mais firme.
 - **Rios principais mais largos**: meia-largura `8 + 400*t^2.2` (ate ~400 m); mapa (M) com classes de largura atualizadas (8/30/80/170/320 m).
+
+## Vento no mapa e chuva (0.22.6)
+- `wind_data.h` (22 KB, grade 128x64, gerado por `tools/gen_wind.py` a partir do mapa de ventos com linhas de corrente: direcao = da cauda para a cabeca do rastro, modulo ~ comprimento, media 5 m/s, max 14). `macro::windAt(gx,gz)` devolve o vento (m/s) em qualquer ponto do mundo (periodico em X).
+- A chuva/neve usa o vento da posicao global do jogador (suavizado ~4 s; tempestade +70%): inclinacao e deriva das gotas seguem o mapa.

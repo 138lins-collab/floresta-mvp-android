@@ -6186,7 +6186,17 @@ void drawPrecip(const Env& env, const Camera& cam) {
     gx.Uniform1f(U("uLen"), isSnow ? 0.16f : 0.55f + 0.5f * gWx.storm);
     gx.Uniform1f(U("uDensity"), std::fmin(1.0f, 0.12f + 0.88f * k));
     gx.Uniform1f(U("uSnow"), isSnow ? 1.0f : 0.0f);
-    gx.Uniform2f(U("uWind"), 2.0f + 5.0f * gWx.storm, 0.8f * gWx.storm);
+    {   // v0.22.6: vento do mapa de ventos na posicao global do jogador (suavizado: ~4 s); tempestade sopra mais forte
+        static float sw[2] = {0.0f, 0.0f}; static float lastT = -1.0f; static bool init = false;
+        const macro::Wind2 wv = macro::windAt(gOx + double(cam.pos[0]), gOz + double(cam.pos[2]));
+        const float f = 0.8f + 0.7f * gWx.storm, tx = wv.u * f, tz = wv.v * f;
+        const float dt = lastT < 0.0f ? 1.0f : std::fmin(1.0f, std::fmax(0.0f, gWx.time - lastT)); lastT = gWx.time;
+        if (!init) { sw[0] = tx; sw[1] = tz; init = true; }
+        const float kk = std::fmin(1.0f, dt * 0.25f);
+        sw[0] += (tx - sw[0]) * kk; sw[1] += (tz - sw[1]) * kk;
+        const float m = std::sqrt(sw[0] * sw[0] + sw[1] * sw[1]), cap = 12.0f, fm = m > cap ? cap / m : 1.0f;
+        gx.Uniform2f(U("uWind"), sw[0] * fm, sw[1] * fm);
+    }
     const float lum = std::fmin(1.0f, 0.30f * env.ambient[0] + 0.59f * env.ambient[1] + 0.11f * env.ambient[2] + 0.25f * (env.sun[0] + env.sun[1]) + gWx.flash);
     const float c = 0.30f + 0.62f * lum;
     gx.Uniform3f(U("uCol"), c * 0.85f, c * 0.9f, c);

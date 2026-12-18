@@ -6,6 +6,7 @@
 // Incluido ao fim de macro.h (usa height/microHeight/wrapD/smoothstepf).
 #pragma once
 #include "water_data.h"
+#include "wind_data.h"   // v0.22.6: campo de vento (tools/gen_wind.py)
 #include "soil_data.h"   // v0.22.6: profundidade de solo 0..1 (tools/gen_soil.py)
 #include <algorithm>
 #include <thread>
@@ -31,6 +32,26 @@ struct WaterData {
     bool ok = false;
 } gW;
 inline void buildWater();
+
+// vento (m/s) no ponto global: bilinear sobre a grade do mapa de ventos; x periodico. u = leste (+X), v = +Z.
+struct Wind2 { float u, v; };
+inline Wind2 windAt(double gx, double gz) {
+    static const std::vector<int8_t> g = [] {
+        std::vector<int8_t> r; r.reserve(size_t(kWindW) * kWindH * 2);
+        int a = 0, b = 0;
+        for (const char* p = kWindB64; *p; ++p) { const int v = unb64(*p); if (v < 0) continue; a = (a << 6) | v; b += 6; if (b >= 8) { b -= 8; r.push_back(int8_t(uint8_t((a >> b) & 0xFF))); } }
+        if (r.size() != size_t(kWindW) * kWindH * 2) r.assign(size_t(kWindW) * kWindH * 2, 0);
+        return r; }();
+    const double fx = wrapX(gx) / kWorldW * kWindW - 0.5, fz = gz / kWorldH * kWindH - 0.5;
+    const int i0 = int(std::floor(fx)), j0 = int(std::floor(fz));
+    const float tx = float(fx - i0), tz = float(fz - j0);
+    auto at = [&](int i, int j, int c) { j = j < 0 ? 0 : (j >= kWindH ? kWindH - 1 : j); i = ((i % kWindW) + kWindW) % kWindW; return float(g[(size_t(j) * kWindW + size_t(i)) * 2 + size_t(c)]) * 0.125f; };
+    Wind2 w;
+    float c[2];
+    for (int k = 0; k < 2; ++k) c[k] = (at(i0, j0, k) * (1 - tx) + at(i0 + 1, j0, k) * tx) * (1 - tz) + (at(i0, j0 + 1, k) * (1 - tx) + at(i0 + 1, j0 + 1, k) * tx) * tz;
+    w.u = c[0]; w.v = c[1];
+    return w;
+}
 
 // profundidade de solo (0..1), bilinear sobre a grade do mapa-mundi; x periodico
 inline float soilAt(double gx, double gz) {

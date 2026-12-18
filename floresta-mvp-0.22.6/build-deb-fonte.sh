@@ -7,7 +7,7 @@ set -e
 cd "$(dirname "$0")"
 V=0.17.0; P=build/floresta-mvp_${V}_all
 rm -rf build; mkdir -p $P/DEBIAN $P/usr/src/floresta-mvp $P/usr/games $P/usr/share/applications $P/usr/share/doc/floresta-mvp
-cp main.cpp tex_core.h tex_mip.h tex_gl.h weapon.h weapon_art.h character.h character_view.h group.h grouptest.cpp inventory.h inventory_art.h inventest.cpp anim.h animtest.cpp body_joints.h body_caps.h captest.cpp robe.h robe_tex.h robetest.cpp strands.h strandtest.cpp ui_font.h ui_font_data.h hair_tex_data.h sfx.h player.h body_model.h body_models.h world_tex.h shrub_art.h stars_tex.h grass_art.h cave.h cave_tex.h road_tex.h macro.h macro_data.h roads_data.h water.h water_data.h soil_data.h torch_data.h braseiro_data.h ritual_data.h ritual_hit.h $P/usr/src/floresta-mvp/
+cp main.cpp tex_core.h tex_mip.h tex_gl.h weapon.h weapon_art.h character.h character_view.h group.h grouptest.cpp inventory.h inventory_art.h inventest.cpp anim.h animtest.cpp body_joints.h body_caps.h captest.cpp robe.h robe_tex.h robetest.cpp strands.h strandtest.cpp ui_font.h ui_font_data.h hair_tex_data.h sfx.h player.h body_model.h body_models.h world_tex.h shrub_art.h stars_tex.h grass_art.h cave.h cave_tex.h road_tex.h macro.h macro_data.h roads_data.h water.h water_data.h soil_data.h wind_data.h torch_data.h braseiro_data.h ritual_data.h ritual_hit.h $P/usr/src/floresta-mvp/
 cp LICENSE README.md $P/usr/share/doc/floresta-mvp/
 cat > $P/DEBIAN/control <<C
 Package: floresta-mvp
