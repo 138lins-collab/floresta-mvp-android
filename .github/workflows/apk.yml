@@ -4,6 +4,8 @@ name: APK Android
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: write   # para publicar o APK em Releases
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -34,3 +36,13 @@ jobs:
         with:
           name: floresta-mvp-apk
           path: android/saida/floresta-mvp_0.23.2_android.apk
+      - name: Publicar em Releases (android-latest)
+        # link fixo para baixar no celular: Releases > "Android (ultima versao)". Recriado a cada push na main.
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete android-latest -y --cleanup-tag || true
+          gh release create android-latest saida/floresta-mvp_0.23.2_android.apk \
+            --title "Android (ultima versao)" --prerelease --target "$GITHUB_SHA" \
+            --notes "APK gerado automaticamente do commit $GITHUB_SHA. Baixe, abra no celular e permita instalar apps desconhecidos."
